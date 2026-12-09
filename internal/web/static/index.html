@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15171C">
+  <title>容颜漫库</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="brand">
+        <img class="mark" src="./icon.png" alt="">
+        <div>
+          <h1>容颜漫库</h1>
+          <p class="sub">RYPIC · 私人漫画书架</p>
+        </div>
+      </div>
+      <span class="ver" id="ver">v0.1.0</span>
+    </header>
+
+    <main>
+      <section class="card">
+        <div class="card-head">
+          <h2>运行状态</h2>
+          <span class="pill pill-wait" id="status">检查中…</span>
+        </div>
+        <dl class="grid" id="env">
+          <div><dt>版本</dt><dd id="k-version">—</dd></div>
+          <div><dt>架构</dt><dd id="k-arch">—</dd></div>
+          <div><dt>运行时长</dt><dd id="k-uptime">—</dd></div>
+          <div><dt>进程号</dt><dd id="k-pid">—</dd></div>
+          <div class="wide"><dt>数据目录</dt><dd id="k-data">—</dd></div>
+          <div class="wide"><dt>Socket</dt><dd id="k-socket">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>访问来源</h2>
+          <span class="hint" id="gateway-hint">读取中…</span>
+        </div>
+        <dl class="grid">
+          <div><dt>网关用户</dt><dd id="k-user">—</dd></div>
+          <div><dt>管理员</dt><dd id="k-admin">—</dd></div>
+          <div class="wide"><dt>请求路径</dt><dd id="k-path">—</dd></div>
+        </dl>
+      </section>
+
+      <p class="note">M0 骨架版本：只验证安装、启停与统一网关接入，书架和阅读器将在 M1 加入。</p>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/server"
+)
+
+var version = "0.1.0"
+
+func main() {
+	var (
+		addr   = flag.String("addr", os.Getenv("RYPIC_ADDR"), "可选的 TCP 监听地址，仅用于本机调试，例如 127.0.0.1:18081")
+		socket = flag.String("socket", "", "Unix Socket 路径，默认 $TRIM_APPDEST/rypic.sock")
+	)
+	flag.Parse()
+
+	appDest := os.Getenv("TRIM_APPDEST")
+	dataDir := os.Getenv("TRIM_PKGVAR")
+	if dataDir == "" {
+		dataDir = "data"
+	}
+	if *socket == "" {
+		if appDest != "" {
+			*socket = filepath.Join(appDest, "rypic.sock")
+		} else {
+			*socket = "rypic.sock"
+		}
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		log.Fatalf("创建数据目录失败: %v", err)
+	}
+
+	srv := &http.Server{
+		Handler:           server.New(version, server.Options{DataDir: dataDir, SocketPath: *socket}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+
+	if *addr != "" {
+		// 本地调试入口，不对外暴露，也不写进 manifest。
+		tcpListener, err := net.Listen("tcp", *addr)
+		if err != nil {
+			log.Fatalf("监听 TCP 失败: %v", err)
+		}
+		log.Printf("调试模式监听 http://%s", *addr)
+		go func() {
+			if err := srv.Serve(tcpListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+	}
+
+	_ = os.Remove(*socket)
+	listener, err := net.Listen("unix", *socket)
+	if err != nil {
+		log.Fatalf("监听 Unix Socket 失败: %v", err)
+	}
+	// 网关进程身份尚未在真机确认，先用宽松权限保证可连通，M0 真机验证后再收紧。
+	if err := os.Chmod(*socket, 0o666); err != nil {
+		log.Printf("设置 socket 权限失败: %v", err)
+	}
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+	log.Printf("容颜漫库 %s 已启动，socket=%s", version, *socket)
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case err := <-errCh:
+		log.Printf("服务异常退出: %v", err)
+	case sig := <-stop:
+		log.Printf("收到信号 %s，正在退出", sig)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	_ = os.Remove(*socket)
+}

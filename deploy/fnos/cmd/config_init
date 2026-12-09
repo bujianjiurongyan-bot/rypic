@@ -1,0 +1,4 @@
+#!/bin/bash
+# config_init placeholder (M0)
+set -u
+exit 0

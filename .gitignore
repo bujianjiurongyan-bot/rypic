@@ -4,6 +4,11 @@
 *.exe
 *.test
 *.out
+*.sock
+
+# FPK 构建产物
+deploy/fnos/app/rypicd
+deploy/fnos/app/*.exe
 
 # FPK 包
 *.fpk

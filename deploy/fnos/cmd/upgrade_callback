@@ -1,0 +1,4 @@
+#!/bin/bash
+# upgrade_callback placeholder (M0)
+set -u
+exit 0

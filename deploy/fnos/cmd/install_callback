@@ -1,0 +1,16 @@
+#!/bin/bash
+# 安装完成后：补齐可执行权限与运行目录。
+set -u
+
+APP_DIR="${TRIM_APPDEST:-}"
+VAR_DIR="${TRIM_PKGVAR:-}"
+
+if [ -n "${APP_DIR}" ] && [ -f "${APP_DIR}/rypicd" ]; then
+    chmod +x "${APP_DIR}/rypicd"
+fi
+
+if [ -n "${VAR_DIR}" ]; then
+    mkdir -p "${VAR_DIR}"
+fi
+
+exit 0

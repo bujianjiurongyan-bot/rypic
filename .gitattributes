@@ -1,0 +1,12 @@
+* text=auto
+
+*.go text eol=lf
+*.sh text eol=lf
+deploy/fnos/cmd/* text eol=lf
+deploy/fnos/manifest text eol=lf
+deploy/fnos/config/* text eol=lf
+deploy/fnos/wizard/* text eol=lf
+deploy/fnos/app/ui/config text eol=lf
+
+*.png binary
+*.fpk binary

@@ -11,39 +11,73 @@
 
 ## 当前状态
 
-规划阶段已完成，尚未开始编码。里程碑见 `docs/规划.md`。
+**M0 骨架已完成**：可编译、可打包、可安装，能通过统一网关打开一个状态页（显示版本、运行环境、网关身份），并支持应用中心启停。
+
+M1 将加入目录扫描、书架与 PDF 阅读。
 
 ## 技术栈
 
 | 层 | 选型 |
 | --- | --- |
 | 后端 | Go（`CGO_ENABLED=0`，交叉编译 linux/amd64） |
-| 数据库 | SQLite（纯 Go 驱动） |
+| 数据库 | SQLite（纯 Go 驱动，M1 引入） |
 | 前端 | 原生 HTML/CSS/JS，相对路径，适配网关前缀 |
-| 打包 | fnpack（原生模板，`app/` + `cmd/` + `config/` + `wizard/` + `ui/`） |
+| 打包 | fnpack（原生模板） |
 
-## 规划中的目录
+## 目录
 
 ```
 rypic/
-├── cmd/rypicd/        Go 主程序入口
-├── internal/          scan / pdf / store / httpapi / thumb
-├── web/               前端资源
-├── deploy/fnos/       manifest、cmd、config、wizard、ui、图标
-├── docs/              规划与开发记录
-├── scripts/           构建与打包脚本
-└── README.md
+├── cmd/rypicd/            主程序：Unix Socket 监听、优雅退出
+├── internal/
+│   ├── server/            HTTP 路由、网关前缀处理、诊断接口
+│   └── web/               内嵌前端（embed），编译进二进制
+├── deploy/fnos/           FPK 打包源
+│   ├── manifest
+│   ├── cmd/               生命周期脚本（main 及 8 个钩子）
+│   ├── config/            privilege + resource
+│   ├── wizard/            install 向导（M0 为空）
+│   └── app/               rypicd 与 ui/（二进制构建产物不入库）
+├── assets/icon/           1024 / 256 / 64 图标
+├── scripts/build.ps1      编译 + 复制图标 + 可选打包
+└── docs/规划.md
 ```
 
-## 构建（待 M0 落地）
+## 构建
 
-```bash
-# 交叉编译
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/rypicd ./cmd/rypicd
+需要 Go 1.27+ 与 fnpack 1.3.4 在 PATH 中。
 
-# 打包（本地调试，不签名）
-fnpack build --nosign --directory deploy/fnos
+```powershell
+# 编译 Linux 目标并复制图标
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+
+# 同时打包出 rypic.fpk（无签名，仅本地测试）
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Pack
+
+# 编译 Windows 调试版到 dist\rypicd.exe
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Windows
 ```
+
+## 本地调试
+
+```powershell
+$env:TRIM_PKGVAR="$PWD\dist\var"
+$env:TRIM_APPDEST="$PWD\dist"
+.\dist\rypicd.exe -addr 127.0.0.1:18081 -socket "$PWD\dist\dev.sock"
+```
+
+- 直接访问：`http://127.0.0.1:18081/`
+- 模拟网关前缀：`http://127.0.0.1:18081/app/rypic/`
+- 诊断接口：`/api/health`、`/api/env`
+
+## 安装（自测）
+
+1. 打开飞牛应用中心 → 手动安装 → 选择 `rypic.fpk`；
+2. 安装位置选 **SSD 所在的存储空间**；
+3. 安装完成后从桌面图标或飞牛 App 打开；
+4. 在应用设置页授权漫画目录（M1 起生效）。
+
+无签名包仅用于本地自测，提交商店前必须重新签名打包。
 
 ## 约定
 

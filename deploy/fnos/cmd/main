@@ -1,0 +1,100 @@
+#!/bin/bash
+# 容颜漫库（RYPIC）生命周期脚本
+set -u
+
+APP_NAME="rypic"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+LOG_FILE="${VAR_DIR}/info.log"
+PID_FILE="${VAR_DIR}/app.pid"
+SOCKET_FILE="${APP_DIR}/rypic.sock"
+ERROR_LOG="${TRIM_TEMP_LOGFILE:-/dev/null}"
+BIN="${APP_DIR}/rypicd"
+
+log_msg() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+is_running() {
+    [ -f "${PID_FILE}" ] || return 1
+    local pid
+    pid="$(head -n 1 "${PID_FILE}" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "${pid}" ] || return 1
+    kill -0 "${pid}" 2>/dev/null
+}
+
+start_app() {
+    mkdir -p "${VAR_DIR}"
+    if is_running; then
+        log_msg "已在运行，跳过启动"
+        return 0
+    fi
+    if [ ! -f "${BIN}" ]; then
+        echo "缺少可执行文件：${BIN}" > "${ERROR_LOG}"
+        return 1
+    fi
+    chmod +x "${BIN}" 2>/dev/null
+    rm -f "${SOCKET_FILE}"
+    log_msg "启动 ${APP_NAME} ${TRIM_APPVER:-unknown}"
+    cd "${APP_DIR}" || return 1
+    nohup "${BIN}" >> "${LOG_FILE}" 2>&1 &
+    echo $! > "${PID_FILE}"
+
+    local i=0
+    while [ "${i}" -lt 20 ]; do
+        if [ -S "${SOCKET_FILE}" ]; then
+            log_msg "socket 就绪：${SOCKET_FILE}"
+            return 0
+        fi
+        sleep 0.5
+        i=$((i + 1))
+    done
+    echo "启动超时：10 秒内未创建 ${SOCKET_FILE}" > "${ERROR_LOG}"
+    return 1
+}
+
+stop_app() {
+    if ! is_running; then
+        rm -f "${PID_FILE}" "${SOCKET_FILE}"
+        return 0
+    fi
+
+    local pid
+    pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+    log_msg "停止进程 ${pid}"
+    kill -TERM "${pid}" 2>/dev/null
+
+    local i=0
+    while kill -0 "${pid}" 2>/dev/null && [ "${i}" -lt 10 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+
+    if kill -0 "${pid}" 2>/dev/null; then
+        log_msg "强制结束进程 ${pid}"
+        kill -KILL "${pid}" 2>/dev/null
+    fi
+
+    rm -f "${PID_FILE}" "${SOCKET_FILE}"
+    return 0
+}
+
+case "${1:-}" in
+    start)
+        start_app
+        ;;
+    stop)
+        stop_app
+        ;;
+    status)
+        if is_running; then
+            exit 0
+        else
+            exit 3
+        fi
+        ;;
+    *)
+        echo "未知命令：${1:-}" > "${ERROR_LOG}"
+        exit 1
+        ;;
+esac

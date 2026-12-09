@@ -1,0 +1,135 @@
+package server
+
+import (
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/web"
+)
+
+// GatewayPrefix 必须与 manifest 的 appname 以及 ui/config 中的 gatewayPrefix 保持一致。
+const GatewayPrefix = "/app/rypic"
+
+type Options struct {
+	DataDir    string
+	SocketPath string
+}
+
+type Server struct {
+	version string
+	opts    Options
+	started time.Time
+	handler http.Handler
+}
+
+func New(version string, opts Options) *Server {
+	s := &Server{version: version, opts: opts, started: time.Now()}
+
+	staticFS, err := fs.Sub(web.Assets, "static")
+	if err != nil {
+		panic(err)
+	}
+	fileServer := http.FileServer(http.FS(staticFS))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/env", s.handleEnv)
+	mux.Handle("/", noCacheHTML(fileServer))
+
+	s.handler = s.withGatewayPrefix(mux)
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
+}
+
+// withGatewayPrefix 兼容两种访问方式：
+//   - 经统一网关：/app/rypic/xxx，需要先剥掉前缀
+//   - 本机调试：/xxx
+func (s *Server) withGatewayPrefix(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == GatewayPrefix || strings.HasPrefix(p, GatewayPrefix+"/") {
+			trimmed := strings.TrimPrefix(p, GatewayPrefix)
+			if trimmed == "" {
+				trimmed = "/"
+			}
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = trimmed
+			r2.Header.Set("X-Rypic-Original-Path", p)
+			next.ServeHTTP(w, r2)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// noCacheHTML 给 HTML 关闭缓存，静态资源后续再加长期缓存。
+func noCacheHTML(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".html") || r.URL.Path == "/" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, map[string]any{
+		"ok":       true,
+		"app":      "rypic",
+		"version":  s.version,
+		"uptime":   int(time.Since(s.started).Seconds()),
+		"time":     time.Now().Format(time.RFC3339),
+		"go":       runtime.Version(),
+		"os":       runtime.GOOS,
+		"arch":     runtime.GOARCH,
+		"pid":      os.Getpid(),
+		"data_dir": s.opts.DataDir,
+	})
+}
+
+func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"appname":     os.Getenv("TRIM_APPNAME"),
+		"appver":      os.Getenv("TRIM_APPVER"),
+		"app_status":  os.Getenv("TRIM_APP_STATUS"),
+		"app_dest":    os.Getenv("TRIM_APPDEST"),
+		"data_dir":    s.opts.DataDir,
+		"socket":      s.opts.SocketPath,
+		"sys_version": os.Getenv("TRIM_SYS_VERSION"),
+		"sys_arch":    os.Getenv("TRIM_SYS_ARCH"),
+		"run_user":    os.Getenv("TRIM_RUN_USERNAME"),
+		"gateway": map[string]string{
+			"user_id":  r.Header.Get("X-Trim-Userid"),
+			"username": r.Header.Get("X-Trim-Username"),
+			"is_admin": r.Header.Get("X-Trim-Isadmin"),
+		},
+		"request": map[string]string{
+			"path":          r.URL.Path,
+			"original_path": headerOr(r, "X-Rypic-Original-Path", r.URL.Path),
+			"host":          r.Host,
+		},
+	})
+}
+
+func headerOr(r *http.Request, key, fallback string) string {
+	if v := r.Header.Get(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
