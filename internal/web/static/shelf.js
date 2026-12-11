@@ -93,7 +93,9 @@
     section.hidden = false;
     $("detail-title").textContent = "读取中…";
     list.textContent = "";
-    section.scrollIntoView({ behavior: "smooth", block: "start" });
+    // 只在我们自己的滚动容器里滚，避免带动外层窗口。
+    var wrap = $("wrap");
+    if (wrap) wrap.scrollTo({ top: Math.max(0, section.offsetTop - 16), behavior: "smooth" });
 
     try {
       var res = await fetch("api/series/" + id, { cache: "no-store" });
@@ -137,7 +139,8 @@
   $("detail-back").addEventListener("click", function (e) {
     e.preventDefault();
     $("detail-section").hidden = true;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    var wrap = $("wrap");
+    if (wrap) wrap.scrollTo({ top: 0, behavior: "smooth" });
   });
 
   async function loadShelf() {
@@ -158,7 +161,8 @@
     }
   }
 
-  // 部分 WebView 会保留上次的滚动位置，导致内容整体上移、底部露出容器底色。
-  window.scrollTo(0, 0);
+  // 部分 WebView 会保留上次的滚动位置，复位我们自己的滚动容器即可。
+  var wrap = $("wrap");
+  if (wrap) wrap.scrollTop = 0;
   loadShelf();
 })();

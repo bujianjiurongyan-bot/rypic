@@ -233,7 +233,8 @@
   window.addEventListener("resize", reportViewport);
   reportViewport();
 
-  window.scrollTo(0, 0);
+  var scrollBox = $("wrap");
+  if (scrollBox) scrollBox.scrollTop = 0;
   load();
   loadLibraries();
 })();
