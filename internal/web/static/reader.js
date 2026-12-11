@@ -9,7 +9,8 @@
     total: 0,
     direction: "rtl",
     saveTimer: null,
-    prefetched: {}
+    objectURL: null,
+    loading: false
   };
 
   function showTip(text) {
@@ -40,38 +41,52 @@
   }
 
   function prefetch(page) {
-    if (page < 1 || (state.total && page > state.total) || state.prefetched[page]) return;
-    state.prefetched[page] = true;
-    var img = new Image();
-    img.src = pageURL(page);
+    if (page < 1 || (state.total && page > state.total)) return;
+    // 只预热服务端页缓存，失败无所谓。
+    fetch(pageURL(page)).catch(function () { /* 忽略 */ });
   }
 
-  function render(page) {
-    if (page < 1) page = 1;
-    if (state.total && page > state.total) page = state.total;
-    state.page = page;
+  // showPage 先取字节再显示：失败时能读到服务端给的具体原因。
+  async function showPage(page) {
+    if (state.loading) return;
+    state.loading = true;
+    try {
+      var res = await fetch(pageURL(page), { cache: "no-store" });
+      if (!res.ok) {
+        var msg = "第 " + page + " 页暂时无法显示";
+        try {
+          var payload = await res.json();
+          if (payload && payload.error) msg = payload.error;
+        } catch (e) { /* 非 JSON 时用默认文案 */ }
+        throw new Error(msg);
+      }
+      var blob = await res.blob();
+      if (state.objectURL) URL.revokeObjectURL(state.objectURL);
+      state.objectURL = URL.createObjectURL(blob);
 
-    var img = $("page");
-    hideTip();
-    img.onerror = function () {
-      showTip("这一页暂时无法显示（第 " + state.page + " 页）");
-    };
-    img.src = pageURL(page);
-    img.alt = "第 " + page + " 页";
+      var img = $("page");
+      img.src = state.objectURL;
+      img.alt = "第 " + page + " 页";
+      hideTip();
 
-    $("page-label").textContent = label();
-    $("slider").value = String(page);
-
-    // 预取后两页，翻页不白屏（需求 FR-46）。
-    prefetch(page + 1);
-    prefetch(page + 2);
-    scheduleSave();
+      state.page = page;
+      $("page-label").textContent = label();
+      $("slider").value = String(page);
+      prefetch(page + 1);
+      prefetch(page + 2);
+      scheduleSave();
+    } catch (err) {
+      showTip(err.message);
+    } finally {
+      state.loading = false;
+    }
   }
 
   function go(delta) {
     var next = state.page + delta;
-    if (state.total && (next < 1 || next > state.total)) return;
-    render(next);
+    if (next < 1) return;
+    if (state.total && next > state.total) return;
+    showPage(next);
   }
 
   function scheduleSave() {
@@ -104,18 +119,14 @@
       state.total = book.page_count || 0;
       state.direction = book.direction || "rtl";
       applyDirection();
+      $("slider").max = String(state.total || 1);
 
-      if (book.format === "pdf" && book.pdf_mode === "vector") {
-        showTip("这是文字版 PDF（非整页图像），按页直出暂不支持。");
-        return;
-      }
       if (!state.total) {
         showTip("这本书还没有解析出页数，请到设置里重新扫描。");
         return;
       }
-
-      $("slider").max = String(state.total);
-      render(book.page > 0 ? book.page : 1);
+      // 不再按 pdf_mode 提前拦截：先试着抽页，失败再显示原因。
+      showPage(book.page > 0 ? book.page : 1);
     } catch (err) {
       showTip("读取失败：" + err.message);
     }
@@ -130,7 +141,7 @@
   });
 
   $("slider").addEventListener("input", function (e) {
-    render(parseInt(e.target.value, 10) || 1);
+    showPage(parseInt(e.target.value, 10) || 1);
   });
 
   $("dir-toggle").addEventListener("click", function () {
@@ -170,7 +181,6 @@
     touchStart = null;
     if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy)) return;
     var rtl = state.direction === "rtl";
-    // 向左滑动 = 看下一页（LTR）；RTL 时反向。
     var forward = dx < 0;
     if (rtl) forward = !forward;
     go(forward ? 1 : -1);

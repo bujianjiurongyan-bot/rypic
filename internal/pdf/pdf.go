@@ -62,6 +62,9 @@ var ErrInvalid = errors.New("pdf: 无法解析的 PDF")
 // ErrNoImage 表示该页没有可直出的图像（典型是文字版 PDF）。
 var ErrNoImage = errors.New("pdf: 该页没有可用图像")
 
+// ErrComposite 表示该页由多张图拼版，直出单图会缺内容。
+var ErrComposite = errors.New("pdf: 该页由多张图拼成，暂不支持直出")
+
 // maxImageBytes 限制单页图像的读取上限，防止畸形 PDF 撑爆内存。
 const maxImageBytes = 32 << 20
 
@@ -81,8 +84,12 @@ func ExtractPageImage(ctx context.Context, path string, page int) ([]byte, error
 	conf.ValidationMode = model.ValidationRelaxed
 
 	var (
-		best     []byte
-		bestArea int
+		best             []byte
+		bestArea         int
+		secondArea       int
+		count            int
+		bestW, bestH     int
+		secondW, secondH int
 	)
 	err = api.ExtractImages(ctx, f, []string{strconv.Itoa(page)}, func(img model.Image, _ bool, _ int) error {
 		if img.IsImgMask || img.Thumb {
@@ -99,8 +106,13 @@ func ExtractPageImage(ctx context.Context, path string, page int) ([]byte, error
 			}
 		}
 		area := w * h
-		if best == nil || area > bestArea {
-			best, bestArea = data, area
+		count++
+		switch {
+		case area > bestArea:
+			secondArea, secondW, secondH = bestArea, bestW, bestH
+			best, bestArea, bestW, bestH = data, area, w, h
+		case area > secondArea:
+			secondArea, secondW, secondH = area, w, h
 		}
 		return nil
 	}, conf)
@@ -108,7 +120,12 @@ func ExtractPageImage(ctx context.Context, path string, page int) ([]byte, error
 		return nil, fmt.Errorf("pdf: 抽取第 %d 页失败: %w", page, err)
 	}
 	if len(best) == 0 {
-		return nil, fmt.Errorf("%w: 第 %d 页", ErrNoImage, page)
+		return nil, fmt.Errorf("%w：第 %d 页检测到 %d 张图", ErrNoImage, page, count)
+	}
+	// 第二大的图接近第一张时，说明整页是多图拼版，只出单图会缺内容。
+	if secondArea > 0 && secondArea*2 >= bestArea {
+		return nil, fmt.Errorf("%w：第 %d 页有 %d 张图（%d×%d 与 %d×%d）",
+			ErrComposite, page, count, bestW, bestH, secondW, secondH)
 	}
 	return best, nil
 }
