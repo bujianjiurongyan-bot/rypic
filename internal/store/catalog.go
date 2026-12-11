@@ -144,7 +144,7 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		order = "s.created_at DESC, s.id DESC"
 	}
 
-	where := "WHERE (? = 0 OR s.library_id = ?)"
+	where := "WHERE (? = 0 OR s.library_id = ?) AND s.hidden = 0"
 	args := []any{q.LibraryID, q.LibraryID}
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		// 标题按归一化结果匹配（全角转半角、小写），作者按小写匹配。
@@ -206,15 +206,69 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 	return out, total, rows.Err()
 }
 
-// CountSeries 返回库内系列总数，用于书架分页。
+// CountSeries 返回库内可见系列数，用于书架分页。
 func (s *Store) CountSeries(ctx context.Context, libraryID int64) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM series WHERE (? = 0 OR library_id = ?)`, libraryID, libraryID).Scan(&n)
+		`SELECT COUNT(*) FROM series WHERE (? = 0 OR library_id = ?) AND hidden = 0`,
+		libraryID, libraryID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("store: 统计系列失败: %w", err)
 	}
 	return n, nil
+}
+
+// HideSeries 设置系列是否从书架移除（只改记录，不碰原始文件）。
+func (s *Store) HideSeries(ctx context.Context, id int64, hidden bool) error {
+	v := 0
+	if hidden {
+		v = 1
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE series SET hidden = ?, updated_at = ? WHERE id = ?`, v, unix(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("store: 更新系列状态失败: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: 更新系列状态失败: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListHiddenSeries 返回已从书架移除的系列，供设置页恢复。
+func (s *Store) ListHiddenSeries(ctx context.Context, libraryID int64) ([]Series, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, library_id, title, sort_title, writer, cover_book_id, created_at, updated_at
+		FROM series
+		WHERE hidden = 1 AND (? = 0 OR library_id = ?)
+		ORDER BY updated_at DESC`, libraryID, libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询隐藏系列失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Series
+	for rows.Next() {
+		var (
+			item                 Series
+			coverID              sql.NullInt64
+			createdAt, updatedAt int64
+		)
+		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer,
+			&coverID, &createdAt, &updatedAt); err != nil {
+			return nil, fmt.Errorf("store: 读取隐藏系列失败: %w", err)
+		}
+		item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)
+		if coverID.Valid {
+			item.CoverBookID = &coverID.Int64
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 // UpsertBook 以路径为唯一键写入或更新一卷，返回最终记录。

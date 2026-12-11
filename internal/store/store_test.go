@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -33,8 +34,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取结构版本失败: %v", err)
 	}
-	if v != 1 {
-		t.Fatalf("结构版本 = %d，期望 1", v)
+	if v != 2 {
+		t.Fatalf("结构版本 = %d，期望 2", v)
 	}
 
 	// 表齐全性：缺表会让后续 SELECT 报 no such table。
@@ -56,8 +57,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 		t.Fatalf("二次打开失败: %v", err)
 	}
 	defer func() { _ = s2.Close() }()
-	if v, _ := s2.SchemaVersion(ctx); v != 1 {
-		t.Fatalf("二次打开结构版本 = %d，期望 1", v)
+	if v, _ := s2.SchemaVersion(ctx); v != 2 {
+		t.Fatalf("二次打开结构版本 = %d，期望 2", v)
 	}
 }
 
@@ -318,6 +319,74 @@ func TestBookmarkSettingAndScanJob(t *testing.T) {
 	}
 	if got, _ := s.GetScanJob(ctx, job.ID); got.Status != ScanStatusFailed {
 		t.Fatalf("中断任务状态未更新: %q", got.Status)
+	}
+}
+
+// TestMigrateFromV1 模拟线上库从 v1 升级到 v2（新增 hidden 列）。
+func TestMigrateFromV1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	raw, err := migrationFS.ReadFile("migrations/0001_init.sql")
+	if err != nil {
+		t.Fatalf("读取迁移脚本失败: %v", err)
+	}
+
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatalf("打开数据库失败: %v", err)
+	}
+	if _, err := db.Exec(string(raw) + "\nPRAGMA user_version = 1;"); err != nil {
+		t.Fatalf("建立 v1 结构失败: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("关闭失败: %v", err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("升级打开失败: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+	if v, _ := s.SchemaVersion(ctx); v != 2 {
+		t.Fatalf("升级后版本 = %d，期望 2", v)
+	}
+	// hidden 列可用即说明 ALTER 成功。
+	if err := s.HideSeries(ctx, 1, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("hidden 列不可用: %v", err)
+	}
+}
+
+func TestHideSeries(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, _ := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	series, err := s.UpsertSeries(ctx, lib.ID, "作品", "作品", "")
+	if err != nil {
+		t.Fatalf("写入系列失败: %v", err)
+	}
+
+	if list, total, _ := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID}); total != 1 || len(list) != 1 {
+		t.Fatalf("初始书架异常: %d %d", total, len(list))
+	}
+
+	if err := s.HideSeries(ctx, series.ID, true); err != nil {
+		t.Fatalf("隐藏失败: %v", err)
+	}
+	if _, total, _ := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID}); total != 0 {
+		t.Fatalf("隐藏后书架仍有 %d 个", total)
+	}
+	if hidden, err := s.ListHiddenSeries(ctx, lib.ID); err != nil || len(hidden) != 1 {
+		t.Fatalf("隐藏列表异常: %v %d", err, len(hidden))
+	}
+
+	if err := s.HideSeries(ctx, series.ID, false); err != nil {
+		t.Fatalf("恢复失败: %v", err)
+	}
+	if _, total, _ := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID}); total != 1 {
+		t.Fatalf("恢复后书架 %d 个", total)
+	}
+	if err := s.HideSeries(ctx, 9999, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在的系列应返回 ErrNotFound，实际 %v", err)
 	}
 }
 

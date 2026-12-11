@@ -83,6 +83,7 @@
   async function openSeries(id) {
     var section = $("detail-section");
     var list = $("volume-list");
+    shelf.detailId = id;
     section.hidden = false;
     $("detail-title").textContent = "读取中…";
     list.textContent = "";
@@ -137,7 +138,7 @@
   });
 
   var PAGE_SIZE = 60;
-  var shelf = { q: "", sort: "recent", offset: 0, total: 0, loading: false };
+  var shelf = { q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0 };
 
   async function loadShelf(append) {
     if (shelf.loading) return;
@@ -204,6 +205,26 @@
   $("sort").addEventListener("change", function (e) {
     shelf.sort = e.target.value;
     loadShelf(false);
+  });
+
+  // 从书架移除：只隐藏记录，绝不改动原始文件。
+  $("detail-hide").addEventListener("click", async function () {
+    if (!shelf.detailId) return;
+    if (!window.confirm("从书架移除这个系列？\n\n原始文件不会被删除，之后可在「设置 → 已隐藏的系列」里恢复。")) return;
+    try {
+      var res = await fetch("api/series/" + shelf.detailId + "/hidden", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hidden: true })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      $("detail-section").hidden = true;
+      var wrap = $("wrap");
+      if (wrap) wrap.scrollTo({ top: 0, behavior: "smooth" });
+      loadShelf(false);
+    } catch (err) {
+      $("shelf-hint").textContent = "移除失败：" + err.message;
+    }
   });
 
   $("more").addEventListener("click", function () {
