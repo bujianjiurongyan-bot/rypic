@@ -88,4 +88,5 @@ $env:TRIM_APPDEST="$PWD\dist"
 
 ## 文档
 
+- [需求文档](docs/需求文档.md)
 - [产品与技术规划](docs/规划.md)
