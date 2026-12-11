@@ -498,6 +498,20 @@ dd {
 .tap-left { left: 0; }
 .tap-right { right: 0; }
 
+.reader-stage.busy::after {
+  content: "载入中…";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(29, 32, 39, 0.9);
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .reader-tip {
   position: absolute;
   left: 50%;

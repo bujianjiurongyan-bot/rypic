@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"io"
 	"os"
@@ -68,30 +69,15 @@ var ErrComposite = errors.New("pdf: 该页由多张图拼成，暂不支持直�
 // maxImageBytes 限制单页图像的读取上限，防止畸形 PDF 撑爆内存。
 const maxImageBytes = 32 << 20
 
-// ExtractPageImage 抽取指定页中面积最大的图像字节。
-// 对「抽图模式」的漫画做到零转码直出；文字版 PDF 会返回 ErrNoImage。
-func ExtractPageImage(ctx context.Context, path string, page int) ([]byte, error) {
-	if page <= 0 {
-		return nil, fmt.Errorf("pdf: 页码无效: %d", page)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("pdf: 打开文件失败: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
+// ExtractImages 批量抽取指定页的所有位图，逐张回调。
+// 一次调用只解析一遍 PDF，调用方按页聚合可以显著降低翻页延迟。
+func ExtractImages(ctx context.Context, rs io.ReadSeeker, selected []string, visit func(page int, data []byte, area, w, h int)) error {
 	conf := model.NewDefaultConfiguration()
 	conf.ValidationMode = model.ValidationRelaxed
 
-	var (
-		best             []byte
-		bestArea         int
-		secondArea       int
-		count            int
-		bestW, bestH     int
-		secondW, secondH int
-	)
-	err = api.ExtractImages(ctx, f, []string{strconv.Itoa(page)}, func(img model.Image, _ bool, _ int) error {
+	// 注意：回调第三个参数不是页码，而是「页码最大位数」（用于文件名格式化），
+	// 真正的页码在 img.PageNr 上。
+	return api.ExtractImages(ctx, rs, selected, func(img model.Image, _ bool, _ int) error {
 		if img.IsImgMask || img.Thumb {
 			return nil
 		}
@@ -105,17 +91,49 @@ func ExtractPageImage(ctx context.Context, path string, page int) ([]byte, error
 				w, h = cfg.Width, cfg.Height
 			}
 		}
-		area := w * h
+		visit(img.PageNr, data, w*h, w, h)
+		return nil
+	}, conf)
+}
+
+// ExtractPageImage 抽取指定页中面积最大的图像字节。
+// 对「抽图模式」的漫画做到零转码直出；文字版 PDF 会返回 ErrNoImage。
+func ExtractPageImage(ctx context.Context, path string, page int) ([]byte, error) {
+	if page <= 0 {
+		return nil, fmt.Errorf("pdf: 页码无效: %d", page)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("pdf: 打开文件失败: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var (
+		best             []byte
+		bestHash         uint64
+		bestArea         int
+		secondArea       int
+		count            int
+		bestW, bestH     int
+		secondW, secondH int
+	)
+	err = ExtractImages(ctx, f, []string{strconv.Itoa(page)}, func(_ int, data []byte, area, w, h int) {
 		count++
+		// 同一张图被多次引用（平铺背景等）不算拼版。
+		hash := fnv.New64a()
+		_, _ = hash.Write(data)
+		if best != nil && hash.Sum64() == bestHash {
+			return
+		}
 		switch {
 		case area > bestArea:
 			secondArea, secondW, secondH = bestArea, bestW, bestH
 			best, bestArea, bestW, bestH = data, area, w, h
+			bestHash = hash.Sum64()
 		case area > secondArea:
 			secondArea, secondW, secondH = area, w, h
 		}
-		return nil
-	}, conf)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("pdf: 抽取第 %d 页失败: %w", page, err)
 	}
@@ -180,11 +198,12 @@ func Inspect(ctx context.Context, path string) (Info, error) {
 		return info, nil
 	}
 
-	err = api.ExtractImages(ctx, f, pages, func(img model.Image, single bool, pageNr int) error {
-		st := stats[pageNr]
+	err = api.ExtractImages(ctx, f, pages, func(img model.Image, single bool, _ int) error {
+		// 同样注意：第三个参数是页码位数，页码取 img.PageNr。
+		st := stats[img.PageNr]
 		if st == nil {
 			st = &pageStat{}
-			stats[pageNr] = st
+			stats[img.PageNr] = st
 		}
 		st.total++
 		// DCTDecode 图像的 Width/Height 常常是 0，需要自己解码图像头。

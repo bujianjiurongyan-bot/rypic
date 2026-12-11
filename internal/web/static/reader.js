@@ -10,7 +10,8 @@
     direction: "rtl",
     saveTimer: null,
     objectURL: null,
-    loading: false
+    loading: false,
+    pending: null
   };
 
   function showTip(text) {
@@ -40,18 +41,21 @@
     $("dir-toggle").textContent = rtl ? "从右到左" : "从左到右";
   }
 
-  function prefetch(page) {
-    if (page < 1 || (state.total && page > state.total)) return;
-    // 只预热服务端页缓存，失败无所谓。
-    fetch(pageURL(page)).catch(function () { /* 忽略 */ });
+  function setBusy(busy) {
+    $("stage").classList.toggle("busy", busy);
   }
 
   // showPage 先取字节再显示：失败时能读到服务端给的具体原因。
+  // 加载期间再次点击不丢弃，记下来在完成后立刻跟随。
   async function showPage(page) {
-    if (state.loading) return;
+    if (state.loading) {
+      state.pending = page;
+      return;
+    }
     state.loading = true;
+    setBusy(true);
     try {
-      var res = await fetch(pageURL(page), { cache: "no-store" });
+      var res = await fetch(pageURL(page));
       if (!res.ok) {
         var msg = "第 " + page + " 页暂时无法显示";
         try {
@@ -72,13 +76,19 @@
       state.page = page;
       $("page-label").textContent = label();
       $("slider").value = String(page);
-      prefetch(page + 1);
-      prefetch(page + 2);
       scheduleSave();
     } catch (err) {
       showTip(err.message);
     } finally {
       state.loading = false;
+      setBusy(false);
+      if (state.pending !== null && state.pending !== state.page) {
+        var next = state.pending;
+        state.pending = null;
+        showPage(next);
+      } else {
+        state.pending = null;
+      }
     }
   }
 

@@ -25,8 +25,8 @@ func makeJPEG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
-// makeImagePDF 构造单页、整页一张 DCTDecode 图的 PDF。
-func makeImagePDF(t *testing.T, imgW, imgH int) ([]byte, []byte) {
+// makeImagePDF 构造 pages 页、每页一整张 DCTDecode 图的 PDF。
+func makeImagePDF(t *testing.T, pages, imgW, imgH int) ([]byte, []byte) {
 	t.Helper()
 	jpg := makeJPEG(t, imgW, imgH)
 
@@ -43,27 +43,42 @@ func makeImagePDF(t *testing.T, imgW, imgH int) ([]byte, []byte) {
 		}
 		buf.WriteString("endobj\n")
 	}
-	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>", nil)
-	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", nil)
-	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "+
-		"/Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>", nil)
-	content := []byte("q 595 0 0 842 0 0 cm /Im0 Do Q")
-	writeObj(4, fmt.Sprintf("<< /Length %d >>", len(content)), content)
-	writeObj(5, fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d "+
-		"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>",
-		imgW, imgH, len(jpg)), jpg)
 
+	// 对象编号：1 目录、2 页树、3..2+pages 页、随后是内容流、最后每页各一张图像。
+	kids := ""
+	for i := 1; i <= pages; i++ {
+		kids += fmt.Sprintf("%d 0 R ", 2+i)
+	}
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>", nil)
+	writeObj(2, fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", kids, pages), nil)
+	content := []byte("q 595 0 0 842 0 0 cm /Im0 Do Q")
+	for i := 1; i <= pages; i++ {
+		writeObj(2+i, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "+
+			"/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>",
+			2+2*pages+i, 2+pages+i), nil)
+	}
+	for i := 1; i <= pages; i++ {
+		writeObj(2+pages+i, fmt.Sprintf("<< /Length %d >>", len(content)), content)
+	}
+	// 每页用一张内容不同的图，避免共享 XObject 干扰页归属。
+	for i := 1; i <= pages; i++ {
+		writeObj(2+2*pages+i, fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d "+
+			"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>",
+			imgW, imgH, len(jpg)), jpg)
+	}
+
+	total := 2 + 3*pages
 	xrefPos := buf.Len()
-	fmt.Fprintf(&buf, "xref\n0 6\n0000000000 65535 f \n")
-	for num := 1; num <= 5; num++ {
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", total+1)
+	for num := 1; num <= total; num++ {
 		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[num])
 	}
-	fmt.Fprintf(&buf, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", total+1, xrefPos)
 	return buf.Bytes(), jpg
 }
 
 func TestPDFPageImage(t *testing.T) {
-	data, wantJPEG := makeImagePDF(t, 800, 1200)
+	data, wantJPEG := makeImagePDF(t, 1, 800, 1200)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scan.pdf")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
@@ -93,6 +108,31 @@ func TestPDFPageImage(t *testing.T) {
 	// 越界页应报错。
 	if _, _, err := cache.Get(context.Background(), book, 2); err == nil {
 		t.Fatal("超出页数应报错")
+	}
+}
+
+// TestBatchExtraction 验证一次解析会顺带把后续几页也写进缓存，
+// 这是翻页不再逐页重解析的关键。
+func TestBatchExtraction(t *testing.T) {
+	data, _ := makeImagePDF(t, 4, 800, 1200)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "book.pdf")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("写入 PDF 失败: %v", err)
+	}
+	cache, err := New(filepath.Join(dir, "pages"))
+	if err != nil {
+		t.Fatalf("创建缓存失败: %v", err)
+	}
+	book := store.Book{ID: 9, Format: "pdf", Path: path, PageCount: 4}
+
+	if _, _, err := cache.Get(context.Background(), book, 1); err != nil {
+		t.Fatalf("取第 1 页失败: %v", err)
+	}
+	for p := 1; p <= 4; p++ {
+		if _, err := os.Stat(cache.cachedPath(9, p)); err != nil {
+			t.Fatalf("第 %d 页未被批量预抽: %v", p, err)
+		}
 	}
 }
 
