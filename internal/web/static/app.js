@@ -31,6 +31,19 @@
       setText("k-uptime", fmtUptime(h.uptime));
       setText("k-pid", h.pid);
       setText("k-data", h.data_dir);
+
+      var db = h.db;
+      if (db && !db.error) {
+        setText("k-schema", "v" + db.schema_version);
+        setText("k-books", db.books);
+        setText("k-dbpath", db.path);
+        $("db-hint").textContent = "已就绪";
+      } else if (db && db.error) {
+        setText("k-dbpath", db.path);
+        $("db-hint").textContent = "异常：" + db.error;
+      } else {
+        $("db-hint").textContent = "未启用";
+      }
     } catch (err) {
       status.textContent = "不可用";
       status.className = "pill pill-bad";
