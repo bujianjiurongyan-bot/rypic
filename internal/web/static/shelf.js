@@ -85,11 +85,9 @@
     var list = $("volume-list");
     shelf.detailId = id;
     section.hidden = false;
+    section.scrollTop = 0;
     $("detail-title").textContent = "读取中…";
     list.textContent = "";
-    // 只在我们自己的滚动容器里滚，避免带动外层窗口。
-    var wrap = $("wrap");
-    if (wrap) wrap.scrollTo({ top: Math.max(0, section.offsetTop - 16), behavior: "smooth" });
 
     try {
       var res = await fetch("api/series/" + id, { cache: "no-store" });
@@ -130,11 +128,10 @@
     }
   }
 
+  // 详情是浮层，关闭后书架仍停在原来的位置。
   $("detail-back").addEventListener("click", function (e) {
     e.preventDefault();
     $("detail-section").hidden = true;
-    var wrap = $("wrap");
-    if (wrap) wrap.scrollTo({ top: 0, behavior: "smooth" });
   });
 
   var PAGE_SIZE = 60;

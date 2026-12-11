@@ -47,18 +47,19 @@
         <div class="series-grid" id="series-grid"></div>
         <button class="btn more" id="more" type="button" hidden>加载更多</button>
       </section>
-
-      <section class="shelf-section" id="detail-section" hidden>
-        <div class="section-head">
-          <a class="navlink" href="#" id="detail-back">← 返回书架</a>
-          <h2 id="detail-title"></h2>
-          <button class="btn btn-danger" id="detail-hide" type="button">从书架移除</button>
-        </div>
-        <div class="volume-list" id="volume-list"></div>
-      </section>
     </main>
     </div>
   </div>
+
+  <!-- 系列详情：独立浮层，放在滚动容器之外，避免被裁切 -->
+  <section class="shelf-section" id="detail-section" hidden>
+    <div class="section-head">
+      <a class="navlink" href="#" id="detail-back">← 返回书架</a>
+      <h2 id="detail-title"></h2>
+      <button class="btn btn-danger" id="detail-hide" type="button">从书架移除</button>
+    </div>
+    <div class="volume-list" id="volume-list"></div>
+  </section>
 
   <script src="./shelf.js"></script>
 </body>

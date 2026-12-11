@@ -270,8 +270,9 @@
       if (zoom.scale < 1.05) resetZoom(true);
       return;
     }
-    // 放大状态下拖动只做平移，不翻页。
-    if (mode === "pan") return;
+    // 放大状态下的「拖动」只做平移；但没有移动的轻点要继续走双击判定，
+    // 否则放大后无法再双击复原。
+    if (mode === "pan" && moved) return;
 
     if (!moved) {
       var now = Date.now();
