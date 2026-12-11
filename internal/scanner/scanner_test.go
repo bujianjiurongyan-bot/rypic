@@ -265,6 +265,48 @@ func TestScanTree(t *testing.T) {
 	}
 }
 
+// TestCancelScan 验证扫描可以在中途被取消，并把任务标记为 canceled。
+func TestCancelScan(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "comics")
+	for i := 1; i <= 25; i++ {
+		writePDF(t, filepath.Join(root, "系列", fmt.Sprintf("%02d.pdf", i)), 1)
+	}
+
+	s, st, libID := newScanner(t, root)
+	ctx := context.Background()
+
+	var canceled bool
+	res, err := s.Scan(ctx, libID, Options{Progress: func(done, total int, current string) {
+		if !canceled {
+			canceled = true
+			if !s.Cancel(libID) {
+				t.Error("Cancel 应返回 true")
+			}
+		}
+	}})
+	if err == nil {
+		t.Fatal("取消后应返回错误")
+	}
+	if res == nil || res.Total != 25 {
+		t.Fatalf("结果异常: %+v", res)
+	}
+
+	job, err := st.LatestScanJob(ctx, libID)
+	if err != nil {
+		t.Fatalf("读取任务失败: %v", err)
+	}
+	if job.Status != store.ScanStatusCanceled {
+		t.Fatalf("任务状态 = %q，期望 canceled", job.Status)
+	}
+	// 取消后不应再有库扫描占用标记。
+	if s.Running(libID) {
+		t.Fatal("取消后仍标记为运行中")
+	}
+	if s.Cancel(libID) {
+		t.Fatal("没有任务时 Cancel 应返回 false")
+	}
+}
+
 // TestPruneGuardWhenRootMissing 模拟存储未挂载：根目录整体不可访问时不能下架。
 func TestPruneGuardWhenRootMissing(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "comics")

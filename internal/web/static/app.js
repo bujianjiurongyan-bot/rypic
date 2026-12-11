@@ -110,7 +110,13 @@
 
       var scanBtn = el("button", "btn", "扫描");
       scanBtn.type = "button";
-      scanBtn.addEventListener("click", function () { scanLibrary(lib.id, scanBtn); });
+      scanBtn.addEventListener("click", function () {
+        if (scanBtn.dataset.mode === "cancel") {
+          cancelScan(lib.id, scanBtn);
+        } else {
+          scanLibrary(lib.id, scanBtn);
+        }
+      });
       li.appendChild(scanBtn);
 
       var delBtn = el("button", "btn btn-danger", "移除");
@@ -192,6 +198,10 @@
         throw new Error(msg);
       }
       hint.textContent = "扫描中…";
+      // 扫描期间按钮变成「取消」。
+      btn.disabled = false;
+      btn.dataset.mode = "cancel";
+      btn.textContent = "取消";
 
       for (var i = 0; i < 1800; i++) {
         await sleep(1000);
@@ -206,6 +216,8 @@
         }
         if (job.status === "done") {
           hint.textContent = "扫描完成：共 " + job.total + " 项" + (job.error ? "（" + job.error + "）" : "");
+        } else if (job.status === "canceled") {
+          hint.textContent = "扫描已取消（已完成 " + job.done + "/" + job.total + "）";
         } else {
           hint.textContent = "扫描结束：" + job.status + (job.error ? " · " + job.error : "");
         }
@@ -215,8 +227,22 @@
       hint.textContent = err.message;
     } finally {
       btn.disabled = false;
+      btn.dataset.mode = "";
+      btn.textContent = "扫描";
       load();
       loadLibraries();
+    }
+  }
+
+  async function cancelScan(id, btn) {
+    btn.disabled = true;
+    try {
+      var res = await fetch("api/libraries/" + id + "/scan/cancel", { method: "POST" });
+      if (!res.ok && res.status !== 202) throw new Error("取消失败");
+      $("lib-hint").textContent = "正在取消…";
+    } catch (err) {
+      $("lib-hint").textContent = err.message;
+      btn.disabled = false;
     }
   }
 

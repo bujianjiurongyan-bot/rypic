@@ -80,11 +80,16 @@ type Scanner struct {
 	st      *store.Store
 	mu      sync.Mutex
 	running map[int64]bool
+	cancels map[int64]context.CancelFunc
 }
 
 // New 创建扫描器。
 func New(st *store.Store) *Scanner {
-	return &Scanner{st: st, running: make(map[int64]bool)}
+	return &Scanner{
+		st:      st,
+		running: make(map[int64]bool),
+		cancels: make(map[int64]context.CancelFunc),
+	}
 }
 
 // item 是待处理的一卷（一个容器文件或一个散图目录）。
@@ -109,6 +114,11 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 		return nil, ErrScanning
 	}
 	defer s.end(libraryID)
+
+	// 单独的可取消 context：调用 Cancel 即可让扫描在下一项处停下。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.setCancel(libraryID, cancel)
 
 	job, err := s.st.CreateScanJob(ctx, libraryID)
 	if err != nil {
@@ -334,6 +344,32 @@ func (s *Scanner) end(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.running, id)
+	delete(s.cancels, id)
+}
+
+func (s *Scanner) setCancel(id int64, cancel context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancels[id] = cancel
+}
+
+// Cancel 取消该库正在进行的扫描，返回是否真的取消了。
+func (s *Scanner) Cancel(libraryID int64) bool {
+	s.mu.Lock()
+	cancel, ok := s.cancels[libraryID]
+	s.mu.Unlock()
+	if !ok {
+		return false
+	}
+	cancel()
+	return true
+}
+
+// Running 返回该库是否有扫描正在进行。
+func (s *Scanner) Running(libraryID int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running[libraryID]
 }
 
 // collect 遍历库根目录，返回待处理项与遍历错误。

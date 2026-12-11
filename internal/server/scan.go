@@ -63,6 +63,24 @@ func (s *Server) handleStartScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"started": true, "library_id": id})
 }
 
+// handleCancelScan 取消该库正在进行的扫描。
+func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Scanner == nil {
+		writeError(w, http.StatusServiceUnavailable, "扫描未启用")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "库 ID 无效")
+		return
+	}
+	if !s.opts.Scanner.Cancel(id) {
+		writeError(w, http.StatusConflict, "该库没有正在进行的扫描")
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
 // handleScanStatus 返回该库最近一次扫描任务。
 func (s *Server) handleScanStatus(w http.ResponseWriter, r *http.Request) {
 	if s.opts.DB == nil {
