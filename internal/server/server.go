@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/store"
 	"gitee.com/bujianjiurongyan/rypic/internal/web"
 )
 
@@ -18,6 +20,7 @@ const GatewayPrefix = "/app/rypic"
 type Options struct {
 	DataDir    string
 	SocketPath string
+	DB         *store.Store
 }
 
 type Server struct {
@@ -81,7 +84,7 @@ func noCacheHTML(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, map[string]any{
+	payload := map[string]any{
 		"ok":       true,
 		"app":      "rypic",
 		"version":  s.version,
@@ -92,7 +95,27 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"arch":     runtime.GOARCH,
 		"pid":      os.Getpid(),
 		"data_dir": s.opts.DataDir,
-	})
+	}
+	if s.opts.DB != nil {
+		payload["db"] = s.dbStatus()
+	}
+	writeJSON(w, payload)
+}
+
+// dbStatus 返回数据库结构与体量，用于状态页排查。
+func (s *Server) dbStatus() map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out := map[string]any{"path": s.opts.DB.Path()}
+	if v, err := s.opts.DB.SchemaVersion(ctx); err != nil {
+		out["error"] = err.Error()
+	} else {
+		out["schema_version"] = v
+	}
+	if n, err := s.opts.DB.CountBooks(ctx); err == nil {
+		out["books"] = n
+	}
+	return out
 }
 
 func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request) {

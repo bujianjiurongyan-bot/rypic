@@ -1,0 +1,320 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func newTestStore(t *testing.T) (*Store, context.Context) {
+	t.Helper()
+	s, err := OpenInDataDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s, context.Background()
+}
+
+func TestOpenMigrateAndReopen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("首次打开失败: %v", err)
+	}
+	ctx := context.Background()
+	v, err := s.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("读取结构版本失败: %v", err)
+	}
+	if v != 1 {
+		t.Fatalf("结构版本 = %d，期望 1", v)
+	}
+
+	// 表齐全性：缺表会让后续 SELECT 报 no such table。
+	for _, table := range []string{
+		"library", "series", "book", "book_page", "progress",
+		"bookmark", "tag", "book_tag", "scan_job", "setting",
+	} {
+		if _, err := s.db.ExecContext(ctx, "SELECT 1 FROM "+table+" LIMIT 1"); err != nil {
+			t.Fatalf("表 %s 不可用: %v", table, err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("关闭失败: %v", err)
+	}
+
+	// 二次打开不应重复建表。
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("二次打开失败: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+	if v, _ := s2.SchemaVersion(ctx); v != 1 {
+		t.Fatalf("二次打开结构版本 = %d，期望 1", v)
+	}
+}
+
+func TestOpenNonASCIIPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "漫画库", "数据")
+	s, err := OpenInDataDir(dir)
+	if err != nil {
+		t.Fatalf("中文路径打开失败: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := os.Stat(s.Path()); err != nil {
+		t.Fatalf("数据库文件未创建: %v", err)
+	}
+}
+
+func TestLibraryLifecycle(t *testing.T) {
+	s, ctx := newTestStore(t)
+
+	lib, err := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	if err != nil {
+		t.Fatalf("新增库失败: %v", err)
+	}
+	if _, err := s.CreateLibrary(ctx, "重复", "/vol2/comics"); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("重复路径应返回 ErrDuplicate，实际 %v", err)
+	}
+
+	list, err := s.ListLibraries(ctx)
+	if err != nil {
+		t.Fatalf("列出库失败: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != "漫画" {
+		t.Fatalf("库列表不符合预期: %+v", list)
+	}
+
+	got, err := s.GetLibrary(ctx, lib.ID)
+	if err != nil {
+		t.Fatalf("查询库失败: %v", err)
+	}
+	if got.RootPath != "/vol2/comics" || got.LastScanAt != nil {
+		t.Fatalf("库内容不符合预期: %+v", got)
+	}
+
+	if err := s.TouchLibraryScanned(ctx, lib.ID, list[0].CreatedAt); err != nil {
+		t.Fatalf("更新扫描时间失败: %v", err)
+	}
+	if got, _ := s.GetLibrary(ctx, lib.ID); got.LastScanAt == nil {
+		t.Fatal("扫描时间未写入")
+	}
+
+	if err := s.DeleteLibrary(ctx, lib.ID); err != nil {
+		t.Fatalf("删除库失败: %v", err)
+	}
+	if _, err := s.GetLibrary(ctx, lib.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删除后应返回 ErrNotFound，实际 %v", err)
+	}
+	if err := s.DeleteLibrary(ctx, lib.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("重复删除应返回 ErrNotFound，实际 %v", err)
+	}
+}
+
+func TestSeriesAndBookUpsert(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, err := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	if err != nil {
+		t.Fatalf("新增库失败: %v", err)
+	}
+
+	series, err := s.UpsertSeries(ctx, lib.ID, "[作者A] 作品一", "作品一", "作者A")
+	if err != nil {
+		t.Fatalf("写入系列失败: %v", err)
+	}
+	// 同库同归一化标题应归并，作者留空时不覆盖已有值。
+	again, err := s.UpsertSeries(ctx, lib.ID, "作品一 第2版", "作品一", "")
+	if err != nil {
+		t.Fatalf("二次写入系列失败: %v", err)
+	}
+	if again.ID != series.ID {
+		t.Fatalf("系列未归并: %d != %d", again.ID, series.ID)
+	}
+	if again.Writer != "作者A" {
+		t.Fatalf("作者被空值覆盖: %q", again.Writer)
+	}
+	if again.Title != "作品一 第2版" {
+		t.Fatalf("标题未更新: %q", again.Title)
+	}
+
+	book, err := s.UpsertBook(ctx, Book{
+		SeriesID: series.ID, Path: "/vol2/comics/作品一/01.pdf",
+		Title: "01", Volume: "01", Size: 100, Mtime: 1000, Format: "pdf", PageCount: 20,
+	})
+	if err != nil {
+		t.Fatalf("写入卷失败: %v", err)
+	}
+	// 同一路径再次扫描：ID 不变，页数更新。
+	updated, err := s.UpsertBook(ctx, Book{
+		SeriesID: series.ID, Path: book.Path,
+		Size: 200, Mtime: 2000, Format: "pdf", PageCount: 22,
+	})
+	if err != nil {
+		t.Fatalf("更新卷失败: %v", err)
+	}
+	if updated.ID != book.ID || updated.PageCount != 22 || updated.Size != 200 {
+		t.Fatalf("卷更新结果不符合预期: %+v", updated)
+	}
+	if updated.Title != "01" || updated.Volume != "01" {
+		t.Fatalf("空标题不应覆盖已有值: %+v", updated)
+	}
+
+	if _, err := s.GetBookByPath(ctx, book.Path); err != nil {
+		t.Fatalf("按路径查询失败: %v", err)
+	}
+	if _, err := s.GetBookByPath(ctx, "/nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在的路径应返回 ErrNotFound，实际 %v", err)
+	}
+
+	books, err := s.ListBooksBySeries(ctx, series.ID)
+	if err != nil || len(books) != 1 {
+		t.Fatalf("卷列表异常: %v %d", err, len(books))
+	}
+
+	summaries, err := s.ListSeries(ctx, lib.ID, 60, 0)
+	if err != nil {
+		t.Fatalf("书架查询失败: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].BookCount != 1 || summaries[0].ReadBookCount != 0 {
+		t.Fatalf("书架统计不符合预期: %+v", summaries)
+	}
+	if n, err := s.CountSeries(ctx, lib.ID); err != nil || n != 1 {
+		t.Fatalf("系列统计异常: %v %d", err, n)
+	}
+	if n, err := s.CountBooks(ctx); err != nil || n != 1 {
+		t.Fatalf("卷统计异常: %v %d", err, n)
+	}
+}
+
+func TestPagesProgressAndCascade(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, _ := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	series, _ := s.UpsertSeries(ctx, lib.ID, "作品", "作品", "")
+	book, err := s.UpsertBook(ctx, Book{SeriesID: series.ID, Path: "/vol2/comics/作品/01.pdf",
+		Format: "pdf", PageCount: 3})
+	if err != nil {
+		t.Fatalf("写入卷失败: %v", err)
+	}
+
+	pages := []Page{
+		{PageNo: 1, Offset: 100, Size: 10, Width: 800, Height: 1200, Type: "image"},
+		{PageNo: 2, Offset: 110, Size: 20, Width: 800, Height: 1200, Type: "image"},
+		{PageNo: 3, Offset: 130, Size: 30, Width: 800, Height: 1200, Type: "image"},
+	}
+	if err := s.ReplacePages(ctx, book.ID, pages); err != nil {
+		t.Fatalf("写入页索引失败: %v", err)
+	}
+	// 覆盖写：旧页应被清空。
+	if err := s.ReplacePages(ctx, book.ID, pages[:2]); err != nil {
+		t.Fatalf("覆盖页索引失败: %v", err)
+	}
+	got, err := s.ListPages(ctx, book.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("页索引异常: %v %d", err, len(got))
+	}
+	if got[1].PageNo != 2 || got[1].Offset != 110 {
+		t.Fatalf("页序或偏移错误: %+v", got[1])
+	}
+
+	if _, err := s.GetProgress(ctx, book.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未读应返回 ErrNotFound，实际 %v", err)
+	}
+	if err := s.SaveProgress(ctx, book.ID, 2, 0.66); err != nil {
+		t.Fatalf("保存进度失败: %v", err)
+	}
+	if err := s.SaveProgress(ctx, book.ID, 3, 1.5); err != nil {
+		t.Fatalf("再次保存进度失败: %v", err)
+	}
+	p, err := s.GetProgress(ctx, book.ID)
+	if err != nil {
+		t.Fatalf("读取进度失败: %v", err)
+	}
+	if p.Page != 3 || p.Percent != 1 {
+		t.Fatalf("进度未更新或未裁剪: %+v", p)
+	}
+
+	reading, err := s.ListContinueReading(ctx, 5)
+	if err != nil || len(reading) != 1 {
+		t.Fatalf("继续阅读异常: %v %d", err, len(reading))
+	}
+	if reading[0].BookID != book.ID || reading[0].SeriesTitle != "作品" {
+		t.Fatalf("继续阅读内容错误: %+v", reading[0])
+	}
+
+	// 删除库应级联清空系列、卷、页、进度。
+	if err := s.DeleteLibrary(ctx, lib.ID); err != nil {
+		t.Fatalf("删除库失败: %v", err)
+	}
+	if n, _ := s.CountBooks(ctx); n != 0 {
+		t.Fatalf("级联删除后仍有 %d 卷", n)
+	}
+	if left, _ := s.ListPages(ctx, book.ID); len(left) != 0 {
+		t.Fatalf("级联删除后仍有 %d 页索引", len(left))
+	}
+	if _, err := s.GetProgress(ctx, book.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("级联删除后进度应消失，实际 %v", err)
+	}
+}
+
+func TestBookmarkSettingAndScanJob(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, _ := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	series, _ := s.UpsertSeries(ctx, lib.ID, "作品", "作品", "")
+	book, _ := s.UpsertBook(ctx, Book{SeriesID: series.ID, Path: "/vol2/comics/作品/01.pdf"})
+
+	bm, err := s.AddBookmark(ctx, book.ID, 5, "看到这里")
+	if err != nil {
+		t.Fatalf("添加书签失败: %v", err)
+	}
+	if _, err := s.AddBookmark(ctx, book.ID, 5, "重复"); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("同页重复书签应返回 ErrDuplicate，实际 %v", err)
+	}
+	list, err := s.ListBookmarks(ctx, book.ID)
+	if err != nil || len(list) != 1 || list[0].Note != "看到这里" {
+		t.Fatalf("书签列表异常: %v %+v", err, list)
+	}
+	if err := s.DeleteBookmark(ctx, bm.ID); err != nil {
+		t.Fatalf("删除书签失败: %v", err)
+	}
+	if err := s.DeleteBookmark(ctx, bm.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("重复删除应返回 ErrNotFound，实际 %v", err)
+	}
+
+	if v, err := s.Setting(ctx, SettingReadingDirection); err != nil || v != "" {
+		t.Fatalf("未设置时应返回空串: %v %q", err, v)
+	}
+	if err := s.SetSetting(ctx, SettingReadingDirection, "rtl"); err != nil {
+		t.Fatalf("写入设置失败: %v", err)
+	}
+	if err := s.SetSetting(ctx, SettingReadingDirection, "ltr"); err != nil {
+		t.Fatalf("更新设置失败: %v", err)
+	}
+	if v, _ := s.Setting(ctx, SettingReadingDirection); v != "ltr" {
+		t.Fatalf("设置未更新: %q", v)
+	}
+
+	job, err := s.CreateScanJob(ctx, lib.ID)
+	if err != nil {
+		t.Fatalf("创建扫描任务失败: %v", err)
+	}
+	job.Total, job.Done, job.Current = 10, 4, "作品/01.pdf"
+	if err := s.UpdateScanJob(ctx, *job); err != nil {
+		t.Fatalf("更新扫描任务失败: %v", err)
+	}
+	if got, err := s.LatestScanJob(ctx, lib.ID); err != nil || got.Done != 4 || got.Current != "作品/01.pdf" {
+		t.Fatalf("扫描任务内容异常: %v %+v", err, got)
+	}
+
+	// 模拟应用重启：running 任务应被标记失败。
+	if n, err := s.MarkInterruptedScans(ctx); err != nil || n != 1 {
+		t.Fatalf("清理中断任务失败: %v %d", err, n)
+	}
+	if got, _ := s.GetScanJob(ctx, job.ID); got.Status != ScanStatusFailed {
+		t.Fatalf("中断任务状态未更新: %q", got.Status)
+	}
+}

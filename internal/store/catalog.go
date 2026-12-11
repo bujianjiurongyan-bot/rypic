@@ -1,0 +1,268 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// UpsertSeries 按 (库, 归一化标题) 归并系列，已存在则更新标题与作者。
+func (s *Store) UpsertSeries(ctx context.Context, libraryID int64, title, sortTitle, writer string) (*Series, error) {
+	now := unix(time.Now())
+	var id int64
+	err := s.db.QueryRowContext(ctx, `
+		INSERT INTO series (library_id, title, sort_title, writer, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (library_id, sort_title) DO UPDATE SET
+			title      = excluded.title,
+			writer     = CASE WHEN excluded.writer <> '' THEN excluded.writer ELSE series.writer END,
+			updated_at = excluded.updated_at
+		RETURNING id`,
+		libraryID, title, sortTitle, writer, now, now).Scan(&id)
+	if err != nil {
+		return nil, fmt.Errorf("store: 写入系列失败: %w", err)
+	}
+	return s.GetSeries(ctx, id)
+}
+
+// GetSeries 按 ID 查询系列。
+func (s *Store) GetSeries(ctx context.Context, id int64) (*Series, error) {
+	var (
+		item                 Series
+		coverID              sql.NullInt64
+		createdAt, updatedAt int64
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, library_id, title, sort_title, writer, cover_book_id, created_at, updated_at
+		FROM series WHERE id = ?`, id).
+		Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer, &coverID,
+			&createdAt, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询系列失败: %w", err)
+	}
+	item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)
+	if coverID.Valid {
+		item.CoverBookID = &coverID.Int64
+	}
+	return &item, nil
+}
+
+// SeriesSummary 是书架一行：系列信息 + 卷数与整体进度。
+type SeriesSummary struct {
+	Series
+	BookCount       int
+	ReadBookCount   int
+	CoverBookID     *int64
+	LastReadPercent float64
+	LastReadAt      *time.Time
+}
+
+// ListSeries 返回书架列表，按最近活动倒序。
+func (s *Store) ListSeries(ctx context.Context, libraryID int64, limit, offset int) ([]SeriesSummary, error) {
+	if limit <= 0 {
+		limit = 60
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.id, s.library_id, s.title, s.sort_title, s.writer, s.cover_book_id,
+		       s.created_at, s.updated_at,
+		       COUNT(b.id) AS book_count,
+		       COALESCE(SUM(CASE WHEN p.book_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS read_count,
+		       MAX(p.updated_at) AS last_read_at
+		FROM series s
+		LEFT JOIN book b ON b.series_id = s.id
+		LEFT JOIN progress p ON p.book_id = b.id
+		WHERE (? = 0 OR s.library_id = ?)
+		GROUP BY s.id
+		ORDER BY COALESCE(MAX(p.updated_at), s.updated_at) DESC, s.id DESC
+		LIMIT ? OFFSET ?`,
+		libraryID, libraryID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询书架失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []SeriesSummary
+	for rows.Next() {
+		var (
+			item                 SeriesSummary
+			coverID              sql.NullInt64
+			lastAt               sql.NullInt64
+			createdAt, updatedAt int64
+		)
+		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer,
+			&coverID, &createdAt, &updatedAt,
+			&item.BookCount, &item.ReadBookCount, &lastAt); err != nil {
+			return nil, fmt.Errorf("store: 读取书架失败: %w", err)
+		}
+		item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)
+		if coverID.Valid {
+			item.CoverBookID = &coverID.Int64
+		}
+		if lastAt.Valid {
+			t := ts(lastAt.Int64)
+			item.LastReadAt = &t
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// CountSeries 返回库内系列总数，用于书架分页。
+func (s *Store) CountSeries(ctx context.Context, libraryID int64) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM series WHERE (? = 0 OR library_id = ?)`, libraryID, libraryID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("store: 统计系列失败: %w", err)
+	}
+	return n, nil
+}
+
+// UpsertBook 以路径为唯一键写入或更新一卷，返回最终记录。
+func (s *Store) UpsertBook(ctx context.Context, in Book) (*Book, error) {
+	now := unix(time.Now())
+	if in.AddedAt.IsZero() {
+		in.AddedAt = time.Unix(now, 0).UTC()
+	}
+	var id int64
+	err := s.db.QueryRowContext(ctx, `
+		INSERT INTO book (series_id, path, title, volume, size, mtime, format, page_count, pdf_mode, added_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (path) DO UPDATE SET
+			series_id  = excluded.series_id,
+			title      = CASE WHEN excluded.title <> '' THEN excluded.title ELSE book.title END,
+			volume     = CASE WHEN excluded.volume <> '' THEN excluded.volume ELSE book.volume END,
+			size       = excluded.size,
+			mtime      = excluded.mtime,
+			format     = excluded.format,
+			page_count = excluded.page_count,
+			pdf_mode   = excluded.pdf_mode
+		RETURNING id`,
+		in.SeriesID, in.Path, in.Title, in.Volume, in.Size, in.Mtime, in.Format,
+		in.PageCount, in.PDFMode, unix(in.AddedAt)).Scan(&id)
+	if err != nil {
+		return nil, fmt.Errorf("store: 写入卷失败: %w", err)
+	}
+	return s.GetBook(ctx, id)
+}
+
+// GetBook 按 ID 查询一卷。
+func (s *Store) GetBook(ctx context.Context, id int64) (*Book, error) {
+	var (
+		b       Book
+		addedAt int64
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, series_id, path, title, volume, size, mtime, format, page_count, pdf_mode, added_at
+		FROM book WHERE id = ?`, id).
+		Scan(&b.ID, &b.SeriesID, &b.Path, &b.Title, &b.Volume, &b.Size, &b.Mtime,
+			&b.Format, &b.PageCount, &b.PDFMode, &addedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询卷失败: %w", err)
+	}
+	b.AddedAt = ts(addedAt)
+	return &b, nil
+}
+
+// GetBookByPath 按路径查询一卷，扫描时用于判断是否已存在。
+func (s *Store) GetBookByPath(ctx context.Context, path string) (*Book, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM book WHERE path = ?`, path).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询卷失败: %w", err)
+	}
+	return s.GetBook(ctx, id)
+}
+
+// ListBooksBySeries 返回系列下的卷，按卷号自然序。
+func (s *Store) ListBooksBySeries(ctx context.Context, seriesID int64) ([]Book, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, series_id, path, title, volume, size, mtime, format, page_count, pdf_mode, added_at
+		FROM book WHERE series_id = ? ORDER BY volume, id`, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询卷列表失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Book
+	for rows.Next() {
+		var (
+			b       Book
+			addedAt int64
+		)
+		if err := rows.Scan(&b.ID, &b.SeriesID, &b.Path, &b.Title, &b.Volume, &b.Size, &b.Mtime,
+			&b.Format, &b.PageCount, &b.PDFMode, &addedAt); err != nil {
+			return nil, fmt.Errorf("store: 读取卷失败: %w", err)
+		}
+		b.AddedAt = ts(addedAt)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// ReplacePages 覆盖写入某本书的页索引，供扫描/探测后落库。
+func (s *Store) ReplacePages(ctx context.Context, bookID int64, pages []Page) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM book_page WHERE book_id = ?`, bookID); err != nil {
+			return fmt.Errorf("store: 清理页索引失败: %w", err)
+		}
+		if len(pages) == 0 {
+			return nil
+		}
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO book_page (book_id, page_no, offset, size, width, height, type)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("store: 准备页索引写入失败: %w", err)
+		}
+		defer func() { _ = stmt.Close() }()
+		for _, p := range pages {
+			if _, err := stmt.ExecContext(ctx, bookID, p.PageNo, p.Offset, p.Size, p.Width, p.Height, p.Type); err != nil {
+				return fmt.Errorf("store: 写入页索引失败: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// ListPages 返回某本书的页索引，按页序。
+func (s *Store) ListPages(ctx context.Context, bookID int64) ([]Page, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT book_id, page_no, offset, size, width, height, type
+		FROM book_page WHERE book_id = ? ORDER BY page_no`, bookID)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询页索引失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Page
+	for rows.Next() {
+		var p Page
+		if err := rows.Scan(&p.BookID, &p.PageNo, &p.Offset, &p.Size, &p.Width, &p.Height, &p.Type); err != nil {
+			return nil, fmt.Errorf("store: 读取页索引失败: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// isUniqueViolation 判断是否为唯一约束冲突。
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "constraint failed (2067)")
+}

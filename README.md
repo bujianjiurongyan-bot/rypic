@@ -13,14 +13,14 @@
 
 **M0 骨架已完成**：可编译、可打包、可安装，能通过统一网关打开一个状态页（显示版本、运行环境、网关身份），并支持应用中心启停。
 
-M1 将加入目录扫描、书架与 PDF 阅读。
+**M1 进行中**：已完成持久化地基 `internal/store`（SQLite 纯 Go 驱动、版本化迁移、第 9 节数据模型与核心读写），下一步是授权目录与扫描。
 
 ## 技术栈
 
 | 层 | 选型 |
 | --- | --- |
 | 后端 | Go（`CGO_ENABLED=0`，交叉编译 linux/amd64） |
-| 数据库 | SQLite（纯 Go 驱动，M1 引入） |
+| 数据库 | SQLite（`modernc.org/sqlite` 纯 Go 驱动，无 CGO） |
 | 前端 | 原生 HTML/CSS/JS，相对路径，适配网关前缀 |
 | 打包 | fnpack（原生模板） |
 
@@ -31,6 +31,7 @@ rypic/
 ├── cmd/rypicd/            主程序：Unix Socket 监听、优雅退出
 ├── internal/
 │   ├── server/            HTTP 路由、网关前缀处理、诊断接口
+│   ├── store/             SQLite 持久化：迁移脚本、数据模型、核心读写
 │   └── web/               内嵌前端（embed），编译进二进制
 ├── deploy/fnos/           FPK 打包源
 │   ├── manifest

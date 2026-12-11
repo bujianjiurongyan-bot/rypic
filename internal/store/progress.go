@@ -1,0 +1,143 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// SaveProgress 写入阅读进度；percent 为 0–1 的小数。
+func (s *Store) SaveProgress(ctx context.Context, bookID int64, page int, percent float64) error {
+	if page < 1 {
+		page = 1
+	}
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 1 {
+		percent = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO progress (book_id, page, percent, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (book_id) DO UPDATE SET
+			page = excluded.page, percent = excluded.percent, updated_at = excluded.updated_at`,
+		bookID, page, percent, unix(time.Now()))
+	if err != nil {
+		return fmt.Errorf("store: 保存进度失败: %w", err)
+	}
+	return nil
+}
+
+// GetProgress 读取某本书的进度，未读时返回 ErrNotFound。
+func (s *Store) GetProgress(ctx context.Context, bookID int64) (*Progress, error) {
+	var (
+		p  Progress
+		at int64
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT book_id, page, percent, updated_at FROM progress WHERE book_id = ?`, bookID).
+		Scan(&p.BookID, &p.Page, &p.Percent, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: 读取进度失败: %w", err)
+	}
+	p.UpdatedAt = ts(at)
+	return &p, nil
+}
+
+// ListContinueReading 返回最近在读的书，用于书架「继续阅读」。
+func (s *Store) ListContinueReading(ctx context.Context, limit int) ([]ContinueReading, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT b.id, b.title, s.title, p.page, p.percent, p.updated_at
+		FROM progress p
+		JOIN book b ON b.id = p.book_id
+		JOIN series s ON s.id = b.series_id
+		ORDER BY p.updated_at DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询继续阅读失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []ContinueReading
+	for rows.Next() {
+		var (
+			item ContinueReading
+			at   int64
+		)
+		if err := rows.Scan(&item.BookID, &item.BookTitle, &item.SeriesTitle,
+			&item.Page, &item.Percent, &at); err != nil {
+			return nil, fmt.Errorf("store: 读取继续阅读失败: %w", err)
+		}
+		item.UpdatedAt = time.Unix(at, 0).UTC()
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// AddBookmark 添加书签，同一页已存在时返回 ErrDuplicate。
+func (s *Store) AddBookmark(ctx context.Context, bookID int64, page int, note string) (*Bookmark, error) {
+	now := unix(time.Now())
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO bookmark (book_id, page, note, created_at) VALUES (?, ?, ?, ?)`,
+		bookID, page, note, now)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrDuplicate
+		}
+		return nil, fmt.Errorf("store: 添加书签失败: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, fmt.Errorf("store: 读取书签 ID 失败: %w", err)
+	}
+	return &Bookmark{ID: id, BookID: bookID, Page: page, Note: note,
+		CreatedAt: time.Unix(now, 0).UTC()}, nil
+}
+
+// ListBookmarks 返回某本书的书签，按页序。
+func (s *Store) ListBookmarks(ctx context.Context, bookID int64) ([]Bookmark, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, book_id, page, note, created_at FROM bookmark WHERE book_id = ? ORDER BY page`, bookID)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询书签失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Bookmark
+	for rows.Next() {
+		var (
+			b         Bookmark
+			createdAt int64
+		)
+		if err := rows.Scan(&b.ID, &b.BookID, &b.Page, &b.Note, &createdAt); err != nil {
+			return nil, fmt.Errorf("store: 读取书签失败: %w", err)
+		}
+		b.CreatedAt = ts(createdAt)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// DeleteBookmark 删除书签。
+func (s *Store) DeleteBookmark(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM bookmark WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: 删除书签失败: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: 删除书签失败: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

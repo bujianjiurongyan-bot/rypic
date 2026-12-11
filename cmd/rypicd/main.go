@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/server"
+	"gitee.com/bujianjiurongyan/rypic/internal/store"
 )
 
 var version = "0.1.0"
@@ -41,8 +42,29 @@ func main() {
 		log.Fatalf("创建数据目录失败: %v", err)
 	}
 
+	db, err := store.OpenInDataDir(dataDir)
+	if err != nil {
+		log.Fatalf("初始化数据库失败: %v", err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			log.Printf("关闭数据库失败: %v", err)
+		}
+	}()
+	// 上次进程被强杀时任务会停在 running，启动时统一标记为中断。
+	if n, err := db.MarkInterruptedScans(context.Background()); err != nil {
+		log.Printf("清理中断扫描任务失败: %v", err)
+	} else if n > 0 {
+		log.Printf("已标记 %d 个中断的扫描任务", n)
+	}
+	log.Printf("数据库就绪: %s", db.Path())
+
 	srv := &http.Server{
-		Handler:           server.New(version, server.Options{DataDir: dataDir, SocketPath: *socket}),
+		Handler: server.New(version, server.Options{
+			DataDir:    dataDir,
+			SocketPath: *socket,
+			DB:         db,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
