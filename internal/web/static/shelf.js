@@ -158,5 +158,7 @@
     }
   }
 
+  // 部分 WebView 会保留上次的滚动位置，导致内容整体上移、底部露出容器底色。
+  window.scrollTo(0, 0);
   loadShelf();
 })();

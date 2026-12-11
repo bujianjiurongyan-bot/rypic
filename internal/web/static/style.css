@@ -1,4 +1,6 @@
 :root {
+  /* 让 WebView 的默认画布也走深色，避免页面尺寸与窗口差几像素时露白边。 */
+  color-scheme: dark;
   --bg: #15171c;
   --card: #1d2027;
   --line: #2b2f38;
@@ -31,14 +33,18 @@ body {
   min-height: 100%;
   background-color: transparent;
   overscroll-behavior: none;
+  overflow-x: hidden;
 }
 
+/* 向外多铺 80px：WebView 里视口与窗口偶尔差几个像素（缩放、滚动条、
+   圆角裁切都会造成），负值外扩可以保证边缘永远是底色而不是露白。 */
 body::before {
   content: "";
   position: fixed;
-  inset: 0;
+  inset: -80px;
   z-index: -1;
   pointer-events: none;
+  background-color: var(--bg);
   background-image: radial-gradient(120% 80% at 50% 0%, #1c2029 0%, var(--bg) 55%);
 }
 

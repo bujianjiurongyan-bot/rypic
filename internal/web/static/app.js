@@ -220,6 +220,20 @@
     }
   }
 
+  // 视口诊断：用于排查 WebView 里的留白/缩放问题。
+  function reportViewport() {
+    var box = $("k-viewport");
+    if (!box) return;
+    var d = document.documentElement;
+    box.textContent = window.innerWidth + "×" + window.innerHeight +
+      " · 文档 " + d.scrollWidth + "×" + d.scrollHeight +
+      " · dpr " + (window.devicePixelRatio || 1) +
+      " · 窗口 " + window.outerWidth + "×" + window.outerHeight;
+  }
+  window.addEventListener("resize", reportViewport);
+  reportViewport();
+
+  window.scrollTo(0, 0);
   load();
   loadLibraries();
 })();
