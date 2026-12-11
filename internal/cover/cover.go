@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/archive"
 	"gitee.com/bujianjiurongyan/rypic/internal/pdf"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 )
@@ -46,6 +47,8 @@ func (c *Cache) Get(ctx context.Context, book store.Book) (string, string, error
 	switch book.Format {
 	case "pdf":
 		return c.fromPDF(ctx, book)
+	case "cbz", "zip":
+		return c.fromArchive(book)
 	case "images":
 		return c.fromImageDir(book)
 	default:
@@ -73,6 +76,35 @@ func (c *Cache) fromPDF(ctx context.Context, book store.Book) (string, string, e
 	}
 
 	data, err := pdf.ExtractPageImage(ctx, book.Path, 1)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrNoCover, err)
+	}
+	if err := writeAtomic(path, data); err != nil {
+		return "", "", err
+	}
+	return path, sniff(path), nil
+}
+
+// fromArchive 从 CBZ/ZIP 里取排序第一张图作为封面。
+func (c *Cache) fromArchive(book store.Book) (string, string, error) {
+	path := c.cachedPath(book.ID)
+	if _, err := os.Stat(path); err == nil {
+		return path, sniff(path), nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, err := os.Stat(path); err == nil {
+		return path, sniff(path), nil
+	}
+
+	entries, err := archive.List(book.Path)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrNoCover, err)
+	}
+	if len(entries) == 0 {
+		return "", "", fmt.Errorf("%w: 压缩包里没有图片", ErrNoCover)
+	}
+	data, err := archive.Read(book.Path, entries[0].Name)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %v", ErrNoCover, err)
 	}

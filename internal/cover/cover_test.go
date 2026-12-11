@@ -1,6 +1,7 @@
 package cover
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -118,6 +119,51 @@ func TestCoverFromImagePDF(t *testing.T) {
 	again, _, err := cache.Get(context.Background(), store.Book{ID: 7, Format: "pdf", Path: path})
 	if err != nil || again != got {
 		t.Fatalf("缓存未命中: %v %q", err, again)
+	}
+}
+
+func TestCoverFromArchive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "book.cbz")
+	jpg := makeJPEG(t, 400, 600)
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, name := range []string{"002.jpg", "001.jpg"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("创建条目失败: %v", err)
+		}
+		if _, err := w.Write(jpg); err != nil {
+			t.Fatalf("写入条目失败: %v", err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("关闭压缩包失败: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("写入压缩包失败: %v", err)
+	}
+
+	cache, err := New(filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("创建缓存失败: %v", err)
+	}
+	got, contentType, err := cache.Get(context.Background(), store.Book{
+		ID: 12, Format: "cbz", Path: path,
+	})
+	if err != nil {
+		t.Fatalf("压缩包封面失败: %v", err)
+	}
+	if contentType != "image/jpeg" {
+		t.Fatalf("内容类型 = %q", contentType)
+	}
+	raw, err := os.ReadFile(got)
+	if err != nil {
+		t.Fatalf("读取封面失败: %v", err)
+	}
+	if !bytes.Equal(raw, jpg) {
+		t.Fatal("封面内容与条目不一致")
 	}
 }
 

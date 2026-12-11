@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/archive"
 	"gitee.com/bujianjiurongyan/rypic/internal/naming"
 	"gitee.com/bujianjiurongyan/rypic/internal/pdf"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
@@ -189,11 +190,20 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 		return err
 	}
 	// 页数或类型为空说明上次没有解析成功（或旧版本判定有误），本轮需要重新探测。
-	needsParse := it.format == "pdf" &&
-		(existing == nil || existing.PageCount == 0 || existing.PDFMode == "")
+	isPDF := it.format == "pdf"
+	isArchive := it.format == "cbz" || it.format == "zip"
+	needsParse := existing == nil
+	if !needsParse {
+		switch {
+		case isPDF:
+			needsParse = existing.PageCount == 0 || existing.PDFMode == ""
+		case isArchive:
+			needsParse = existing.PageCount == 0
+		}
+	}
 	unchanged := existing != nil && existing.Size == it.size && existing.Mtime == it.mtime
-	if it.format != "pdf" {
-		// 散图目录没有可解析的页数，用图片计数判断内容是否变化。
+	if it.format == "images" {
+		// 散图目录的「页数」来自图片计数，内容变化时目录 mtime 未必可靠，一并比较。
 		unchanged = unchanged && existing.PageCount == it.pageCount
 	}
 	if unchanged && !needsParse {
@@ -204,7 +214,8 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 	pageCount := it.pageCount
 	pdfMode := ""
 	var parseErr error
-	if it.format == "pdf" {
+	switch {
+	case isPDF:
 		ictx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		info, perr := pdf.Inspect(ictx, it.path)
 		cancel()
@@ -214,6 +225,13 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 		} else {
 			pageCount = info.Pages
 			pdfMode = string(info.Mode)
+		}
+	case isArchive:
+		n, aerr := archive.Count(it.path)
+		if aerr != nil {
+			parseErr = fmt.Errorf("读取压缩包失败: %w", aerr)
+		} else {
+			pageCount = n
 		}
 	}
 

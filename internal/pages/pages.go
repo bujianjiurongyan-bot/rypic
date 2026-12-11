@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/archive"
 	"gitee.com/bujianjiurongyan/rypic/internal/pdf"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 )
@@ -60,6 +61,8 @@ func (c *Cache) Get(ctx context.Context, book store.Book, page int) (string, str
 	switch book.Format {
 	case "pdf":
 		return c.fromPDF(ctx, book, page)
+	case "cbz", "zip":
+		return c.fromArchive(ctx, book, page)
 	case "images":
 		return c.fromImageDir(book, page)
 	default:
@@ -188,6 +191,42 @@ func (c *Cache) extractRange(ctx context.Context, book store.Book, from, to int)
 		}
 	}
 	return reasons, nil
+}
+
+// fromArchive 从 CBZ/ZIP 中取出第 page 张图并缓存。
+func (c *Cache) fromArchive(ctx context.Context, book store.Book, page int) (string, string, error) {
+	path := c.cachedPath(book.ID, page)
+	if _, err := os.Stat(path); err == nil {
+		return path, sniff(path), nil
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, err := os.Stat(path); err == nil {
+		return path, sniff(path), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+
+	entries, err := archive.List(book.Path)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrNoPage, err)
+	}
+	if page > len(entries) {
+		return "", "", fmt.Errorf("%w: 只有 %d 页", ErrNoPage, len(entries))
+	}
+	data, err := archive.Read(book.Path, entries[page-1].Name)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrNoPage, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", "", fmt.Errorf("pages: 创建缓存目录失败: %w", err)
+	}
+	if err := writeAtomic(path, data); err != nil {
+		return "", "", err
+	}
+	return path, sniff(path), nil
 }
 
 // fromImageDir 返回目录内排序后的第 page 张图片。

@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"fmt"
@@ -18,6 +19,31 @@ func writeFile(t *testing.T, path string, size int) {
 	}
 	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
 		t.Fatalf("写入文件失败: %v", err)
+	}
+}
+
+// writeCBZ 写一个包含 pages 张图片的 CBZ，用于验证压缩包页数探测。
+func writeCBZ(t *testing.T, path string, pages int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("创建目录失败: %v", err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := 1; i <= pages; i++ {
+		w, err := zw.Create(fmt.Sprintf("%03d.jpg", i))
+		if err != nil {
+			t.Fatalf("创建条目失败: %v", err)
+		}
+		if _, err := w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9}); err != nil {
+			t.Fatalf("写入条目失败: %v", err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("关闭压缩包失败: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("写入压缩包失败: %v", err)
 	}
 }
 
@@ -88,6 +114,7 @@ func TestScanTree(t *testing.T) {
 	writeFile(t, filepath.Join(root, "系列B", "第01卷", "002.jpg"), 5)
 	writeFile(t, filepath.Join(root, ".hidden", "hidden.pdf"), 5)
 	writePDF(t, filepath.Join(root, "单本.pdf"), 1)
+	writeCBZ(t, filepath.Join(root, "系列C", "01.cbz"), 3)
 
 	s, st, libID := newScanner(t, root)
 	ctx := context.Background()
@@ -103,8 +130,8 @@ func TestScanTree(t *testing.T) {
 		t.Fatalf("扫描失败: %v", err)
 	}
 
-	if res.Added != 4 {
-		t.Fatalf("新增 = %d，期望 4（2 个 PDF + 1 个散图目录 + 1 个根目录单本）", res.Added)
+	if res.Added != 5 {
+		t.Fatalf("新增 = %d，期望 5（2 个 PDF + 1 个散图目录 + 1 个根目录单本 + 1 个 CBZ）", res.Added)
 	}
 	if res.Failed != 0 {
 		t.Fatalf("失败 = %d，期望 0：%v", res.Failed, res.Errors)
@@ -118,8 +145,8 @@ func TestScanTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询书架失败: %v", err)
 	}
-	if len(series) != 3 {
-		t.Fatalf("系列数 = %d，期望 3：%+v", len(series), series)
+	if len(series) != 4 {
+		t.Fatalf("系列数 = %d，期望 4：%+v", len(series), series)
 	}
 
 	// PDF 页数与类型应被探测到。
@@ -141,6 +168,24 @@ func TestScanTree(t *testing.T) {
 	}
 	if !pdfChecked {
 		t.Fatal("没有找到 02.pdf，页数探测未生效")
+	}
+
+	// CBZ 页数应来自压缩包条目数。
+	cbzChecked := false
+	for _, sr := range series {
+		books, _ := st.ListBooksBySeries(ctx, sr.ID)
+		for _, b := range books {
+			if b.Format != "cbz" {
+				continue
+			}
+			cbzChecked = true
+			if b.PageCount != 3 {
+				t.Fatalf("CBZ 页数 = %d，期望 3", b.PageCount)
+			}
+		}
+	}
+	if !cbzChecked {
+		t.Fatal("没有识别出 CBZ")
 	}
 
 	// 散图目录页数 = 图片数。

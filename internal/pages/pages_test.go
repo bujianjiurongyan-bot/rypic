@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"fmt"
@@ -133,6 +134,55 @@ func TestBatchExtraction(t *testing.T) {
 		if _, err := os.Stat(cache.cachedPath(9, p)); err != nil {
 			t.Fatalf("第 %d 页未被批量预抽: %v", p, err)
 		}
+	}
+}
+
+// TestArchivePages 验证 CBZ 按条目取页。
+func TestArchivePages(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "book.cbz")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	want := makeJPEG(t, 40, 60)
+	for _, name := range []string{"001.jpg", "002.jpg", "003.jpg"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("创建条目失败: %v", err)
+		}
+		if _, err := w.Write(want); err != nil {
+			t.Fatalf("写入条目失败: %v", err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("关闭压缩包失败: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("写入压缩包失败: %v", err)
+	}
+
+	cache, err := New(filepath.Join(t.TempDir(), "pages"))
+	if err != nil {
+		t.Fatalf("创建缓存失败: %v", err)
+	}
+	book := store.Book{ID: 11, Format: "cbz", Path: path, PageCount: 3}
+
+	got, contentType, err := cache.Get(context.Background(), book, 2)
+	if err != nil {
+		t.Fatalf("取第 2 页失败: %v", err)
+	}
+	if contentType != "image/jpeg" {
+		t.Fatalf("内容类型 = %q", contentType)
+	}
+	raw, err := os.ReadFile(got)
+	if err != nil {
+		t.Fatalf("读取缓存失败: %v", err)
+	}
+	if !bytes.Equal(raw, want) {
+		t.Fatalf("页内容不一致: %d vs %d", len(raw), len(want))
+	}
+	if _, _, err := cache.Get(context.Background(), book, 9); err == nil {
+		t.Fatal("越界页应报错")
 	}
 }
 
