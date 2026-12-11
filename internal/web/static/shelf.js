@@ -25,7 +25,7 @@
   }
 
   // coverBox 生成封面容器；无封面时显示占位文字。
-  function coverBox(src, label) {
+  function coverBox(src) {
     var box = el("div", "cover");
     var img = document.createElement("img");
     img.loading = "lazy";
@@ -33,7 +33,7 @@
     img.addEventListener("error", function () {
       img.remove();
       box.classList.add("cover-empty");
-      box.textContent = label || "无封面";
+      box.textContent = "无封面";
     });
     img.src = src;
     box.appendChild(img);
@@ -60,7 +60,7 @@
     items.forEach(function (item) {
       var card = el("button", "continue-card");
       card.type = "button";
-      card.appendChild(coverBox(item.cover, "续读"));
+      card.appendChild(coverBox(item.cover));
       var info = el("div", "continue-info");
       info.appendChild(el("p", "continue-title", item.book_title || item.series_title));
       info.appendChild(el("p", "continue-sub", item.series_title + " · 第 " + item.page + " 页"));
@@ -77,7 +77,7 @@
     items.forEach(function (item) {
       var card = el("button", "series-card");
       card.type = "button";
-      card.appendChild(coverBox(item.cover, item.title));
+      card.appendChild(coverBox(item.cover));
       card.appendChild(el("p", "series-title", item.title));
       var meta = item.book_count + " 卷";
       if (item.read_count) meta += " · 已读 " + item.read_count;

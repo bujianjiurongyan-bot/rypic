@@ -188,8 +188,9 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	// PDF 页数为 0 说明上次没有解析成功，本轮需要重新探测，不能直接跳过。
-	needsParse := it.format == "pdf" && (existing == nil || existing.PageCount == 0)
+	// 页数或类型为空说明上次没有解析成功（或旧版本判定有误），本轮需要重新探测。
+	needsParse := it.format == "pdf" &&
+		(existing == nil || existing.PageCount == 0 || existing.PDFMode == "")
 	unchanged := existing != nil && existing.Size == it.size && existing.Mtime == it.mtime
 	if it.format != "pdf" {
 		// 散图目录没有可解析的页数，用图片计数判断内容是否变化。

@@ -5,14 +5,39 @@
 package pdf
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"io"
 	"os"
+
+	_ "image/gif"  // 注册解码器，供 image.DecodeConfig 使用
+	_ "image/jpeg" // 灰度/彩色扫描件常见格式
+	_ "image/png"
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 )
+
+// ImageSize 返回图像的像素边长。
+// pdfcpu 对 DCTDecode 图像常常给不出 Width/Height，这里回退到解码图像头。
+// 注意：会消费 img 的 Reader，调用方不应再复用同一个 model.Image。
+func ImageSize(img model.Image) (int, int) {
+	if img.Width > 0 && img.Height > 0 {
+		return img.Width, img.Height
+	}
+	data, err := io.ReadAll(io.LimitReader(img.Reader, 8<<20))
+	if err != nil {
+		return 0, 0
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
 
 // Mode 表示 PDF 的呈现方式。
 type Mode string
@@ -83,14 +108,22 @@ func Inspect(ctx context.Context, path string) (Info, error) {
 		return info, nil
 	}
 
-	err = api.ExtractImages(ctx, f, pages, func(img model.Image, _ bool, pageNr int) error {
+	err = api.ExtractImages(ctx, f, pages, func(img model.Image, single bool, pageNr int) error {
 		st := stats[pageNr]
 		if st == nil {
 			st = &pageStat{}
 			stats[pageNr] = st
 		}
 		st.total++
-		if img.Width >= minImageSide && img.Height >= minImageSide {
+		// DCTDecode 图像的 Width/Height 常常是 0，需要自己解码图像头。
+		w, h := ImageSize(img)
+		switch {
+		case w == 0 || h == 0:
+			// 尺寸未知时，只认「整页唯一一张图」这一条线索。
+			if single {
+				st.big++
+			}
+		case w >= minImageSide && h >= minImageSide:
 			st.big++
 		}
 		return nil

@@ -6,9 +6,12 @@
 package cover
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,10 +19,21 @@ import (
 	"strings"
 	"sync"
 
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
+)
+
+const (
+	// minImageSide 小于该边长的图视为图标，不作为封面。
+	minImageSide = 200
+	// maxImageBytes 限制单张封面的读取上限，防止畸形 PDF 撑爆内存。
+	maxImageBytes = 32 << 20
 )
 
 // ErrNoCover 表示该卷暂时无法生成封面。
@@ -83,28 +97,32 @@ func (c *Cache) fromPDF(ctx context.Context, book store.Book) (string, string, e
 	conf := model.NewDefaultConfiguration()
 	conf.ValidationMode = model.ValidationRelaxed
 
-	var best []byte
+	// 取第一页中面积最大的一张图，忽略遮罩、缩略图与小图标。
+	// 注意 DCTDecode 的 Width/Height 可能为 0，需要解码图像头补尺寸。
+	var (
+		best     []byte
+		bestArea int
+	)
 	extractErr := api.ExtractImages(ctx, f, []string{"1"}, func(img model.Image, _ bool, _ int) error {
-		// 取第一页中面积最大的一张，忽略小图标与遮罩。
-		if best != nil || img.IsImgMask || img.Thumb {
+		if img.IsImgMask || img.Thumb {
 			return nil
 		}
-		if img.Width < 200 || img.Height < 200 {
+		data, rerr := io.ReadAll(io.LimitReader(img.Reader, maxImageBytes))
+		if rerr != nil || len(data) == 0 {
 			return nil
 		}
-		data := make([]byte, 0, img.Size)
-		buf := make([]byte, 32*1024)
-		for {
-			n, rerr := img.Read(buf)
-			if n > 0 {
-				data = append(data, buf[:n]...)
-			}
-			if rerr != nil {
-				break
+		w, h := img.Width, img.Height
+		if w <= 0 || h <= 0 {
+			if cfg, _, derr := image.DecodeConfig(bytes.NewReader(data)); derr == nil {
+				w, h = cfg.Width, cfg.Height
 			}
 		}
-		if len(data) > 0 {
-			best = data
+		if w > 0 && h > 0 && (w < minImageSide || h < minImageSide) {
+			return nil
+		}
+		area := w * h
+		if best == nil || area > bestArea {
+			best, bestArea = data, area
 		}
 		return nil
 	}, conf)

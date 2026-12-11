@@ -14,14 +14,31 @@
 html, body {
   margin: 0;
   padding: 0;
-  background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
+/* 背景铺在 html 与固定定位的伪元素上：
+   WebView 里 100vh 会随窗口/地址栏变化，若只画在 body 上，
+   窗口高度变化时会露出底部几条透明像素。 */
+html {
+  min-height: 100%;
+  background-color: var(--bg);
+}
+
 body {
-  min-height: 100vh;
+  min-height: 100%;
+  background-color: transparent;
+  overscroll-behavior: none;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background-image: radial-gradient(120% 80% at 50% 0%, #1c2029 0%, var(--bg) 55%);
 }
 
@@ -313,6 +330,8 @@ dd {
 }
 
 .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.cover-empty { border: 1px dashed var(--line); }
 
 .series-grid {
   display: grid;
