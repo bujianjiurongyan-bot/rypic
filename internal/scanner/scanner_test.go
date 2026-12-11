@@ -1,7 +1,9 @@
 package scanner
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,6 +19,48 @@ func writeFile(t *testing.T, path string, size int) {
 	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
 		t.Fatalf("写入文件失败: %v", err)
 	}
+}
+
+// writePDF 写一个指定页数的空白 PDF，用于验证扫描时的页数探测。
+func writePDF(t *testing.T, path string, pages int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("创建目录失败: %v", err)
+	}
+	if err := os.WriteFile(path, minimalPDF(pages), 0o644); err != nil {
+		t.Fatalf("写入 PDF 失败: %v", err)
+	}
+}
+
+func minimalPDF(pages int) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := make(map[int]int)
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	kids := ""
+	for i := 1; i <= pages; i++ {
+		kids += fmt.Sprintf("%d 0 R ", 2+i)
+	}
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", kids, pages))
+	for i := 1; i <= pages; i++ {
+		writeObj(2+i, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents %d 0 R >>", 2+pages+i))
+	}
+	for i := 1; i <= pages; i++ {
+		writeObj(2+pages+i, "<< /Length 3 >>\nstream\nq Q\nendstream")
+	}
+	total := 2 + 2*pages
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n", total+1)
+	buf.WriteString("0000000000 65535 f \n")
+	for num := 1; num <= total; num++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[num])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", total+1, xrefPos)
+	return buf.Bytes()
 }
 
 func newScanner(t *testing.T, root string) (*Scanner, *store.Store, int64) {
@@ -35,15 +79,15 @@ func newScanner(t *testing.T, root string) (*Scanner, *store.Store, int64) {
 
 func TestScanTree(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "comics")
-	writeFile(t, filepath.Join(root, "系列A", "01.pdf"), 10)
-	writeFile(t, filepath.Join(root, "系列A", "02.pdf"), 20)
+	writePDF(t, filepath.Join(root, "系列A", "01.pdf"), 2)
+	writePDF(t, filepath.Join(root, "系列A", "02.pdf"), 3)
 	writeFile(t, filepath.Join(root, "系列A", "__MACOSX", "._01.pdf"), 1)
 	writeFile(t, filepath.Join(root, "系列A", "Thumbs.db"), 1)
 	writeFile(t, filepath.Join(root, "系列A", ".DS_Store"), 1)
 	writeFile(t, filepath.Join(root, "系列B", "第01卷", "001.jpg"), 5)
 	writeFile(t, filepath.Join(root, "系列B", "第01卷", "002.jpg"), 5)
 	writeFile(t, filepath.Join(root, ".hidden", "hidden.pdf"), 5)
-	writeFile(t, filepath.Join(root, "单本.pdf"), 30)
+	writePDF(t, filepath.Join(root, "单本.pdf"), 1)
 
 	s, st, libID := newScanner(t, root)
 	ctx := context.Background()
@@ -76,6 +120,27 @@ func TestScanTree(t *testing.T) {
 	}
 	if len(series) != 3 {
 		t.Fatalf("系列数 = %d，期望 3：%+v", len(series), series)
+	}
+
+	// PDF 页数与类型应被探测到。
+	pdfChecked := false
+	for _, sr := range series {
+		books, _ := st.ListBooksBySeries(ctx, sr.ID)
+		for _, b := range books {
+			if filepath.Base(b.Path) != "02.pdf" {
+				continue
+			}
+			pdfChecked = true
+			if b.PageCount != 3 {
+				t.Fatalf("02.pdf 页数 = %d，期望 3", b.PageCount)
+			}
+			if b.PDFMode != "vector" {
+				t.Fatalf("02.pdf 类型 = %q，期望 vector", b.PDFMode)
+			}
+		}
+	}
+	if !pdfChecked {
+		t.Fatal("没有找到 02.pdf，页数探测未生效")
 	}
 
 	// 散图目录页数 = 图片数。
@@ -118,7 +183,7 @@ func TestScanTree(t *testing.T) {
 	}
 
 	// 修改一个文件：应记为更新。
-	writeFile(t, filepath.Join(root, "系列A", "01.pdf"), 99)
+	writePDF(t, filepath.Join(root, "系列A", "01.pdf"), 5)
 	res3, err := s.Scan(ctx, libID, Options{})
 	if err != nil {
 		t.Fatalf("第三次扫描失败: %v", err)

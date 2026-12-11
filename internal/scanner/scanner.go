@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/naming"
+	"gitee.com/bujianjiurongyan/rypic/internal/pdf"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 )
 
@@ -187,9 +188,32 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	if existing != nil && existing.Size == it.size && existing.Mtime == it.mtime && existing.PageCount == it.pageCount {
+	// PDF 页数为 0 说明上次没有解析成功，本轮需要重新探测，不能直接跳过。
+	needsParse := it.format == "pdf" && (existing == nil || existing.PageCount == 0)
+	unchanged := existing != nil && existing.Size == it.size && existing.Mtime == it.mtime
+	if it.format != "pdf" {
+		// 散图目录没有可解析的页数，用图片计数判断内容是否变化。
+		unchanged = unchanged && existing.PageCount == it.pageCount
+	}
+	if unchanged && !needsParse {
 		res.Skipped++
 		return nil
+	}
+
+	pageCount := it.pageCount
+	pdfMode := ""
+	var parseErr error
+	if it.format == "pdf" {
+		ictx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		info, perr := pdf.Inspect(ictx, it.path)
+		cancel()
+		if perr != nil {
+			// 解析失败仍然登记该卷，避免整本书从书架消失（需求 FR-25）。
+			parseErr = fmt.Errorf("解析 PDF 失败: %w", perr)
+		} else {
+			pageCount = info.Pages
+			pdfMode = string(info.Mode)
+		}
 	}
 
 	book := store.Book{
@@ -200,7 +224,8 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 		Size:      it.size,
 		Mtime:     it.mtime,
 		Format:    it.format,
-		PageCount: it.pageCount,
+		PageCount: pageCount,
+		PDFMode:   pdfMode,
 	}
 	if _, err := s.st.UpsertBook(ctx, book); err != nil {
 		return err
@@ -210,7 +235,7 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 	} else {
 		res.Updated++
 	}
-	return nil
+	return parseErr
 }
 
 func (s *Scanner) begin(id int64) bool {
