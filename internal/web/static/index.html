@@ -23,6 +23,15 @@
     </header>
 
     <main>
+      <div class="shelf-tools">
+        <input class="search" id="search" type="search" placeholder="搜索标题或作者" autocomplete="off">
+        <select class="sort" id="sort">
+          <option value="recent">最近阅读</option>
+          <option value="added">最近添加</option>
+          <option value="title">标题</option>
+        </select>
+      </div>
+
       <section class="shelf-section" id="continue-section" hidden>
         <div class="section-head">
           <h2>继续阅读</h2>
@@ -36,6 +45,7 @@
           <span class="hint" id="shelf-hint">读取中…</span>
         </div>
         <div class="series-grid" id="series-grid"></div>
+        <button class="btn more" id="more" type="button" hidden>加载更多</button>
       </section>
 
       <section class="shelf-section" id="detail-section" hidden>

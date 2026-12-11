@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/naming"
 )
 
 // UpsertSeries 按 (库, 归一化标题) 归并系列，已存在则更新标题与作者。
@@ -112,6 +114,96 @@ func (s *Store) ListSeries(ctx context.Context, libraryID int64, limit, offset i
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// ShelfQuery 是书架的查询条件。
+type ShelfQuery struct {
+	LibraryID int64
+	Keyword   string
+	Sort      string // recent（默认）/ title / added
+	Limit     int
+	Offset    int
+}
+
+// ListShelf 按条件分页查询书架，同时返回符合条件的总数。
+func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, int, error) {
+	limit := q.Limit
+	if limit <= 0 || limit > 120 {
+		limit = 60
+	}
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	order := "COALESCE(MAX(p.updated_at), s.updated_at) DESC, s.id DESC"
+	switch q.Sort {
+	case "title":
+		order = "s.sort_title ASC, s.id ASC"
+	case "added":
+		order = "s.created_at DESC, s.id DESC"
+	}
+
+	where := "WHERE (? = 0 OR s.library_id = ?)"
+	args := []any{q.LibraryID, q.LibraryID}
+	if kw := strings.TrimSpace(q.Keyword); kw != "" {
+		// 标题按归一化结果匹配（全角转半角、小写），作者按小写匹配。
+		where += " AND (s.sort_title LIKE ? OR LOWER(s.writer) LIKE ?)"
+		like := "%" + naming.Normalize(kw) + "%"
+		args = append(args, like, like)
+	}
+
+	var total int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM series s "+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("store: 统计书架失败: %w", err)
+	}
+
+	listArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.id, s.library_id, s.title, s.sort_title, s.writer,
+		       COALESCE(s.cover_book_id,
+		                (SELECT b2.id FROM book b2 WHERE b2.series_id = s.id
+		                 ORDER BY b2.volume, b2.id LIMIT 1)) AS cover_id,
+		       s.created_at, s.updated_at,
+		       COUNT(b.id) AS book_count,
+		       COALESCE(SUM(CASE WHEN p.book_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS read_count,
+		       MAX(p.updated_at) AS last_read_at
+		FROM series s
+		LEFT JOIN book b ON b.series_id = s.id
+		LEFT JOIN progress p ON p.book_id = b.id
+		`+where+`
+		GROUP BY s.id
+		ORDER BY `+order+`
+		LIMIT ? OFFSET ?`, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: 查询书架失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []SeriesSummary
+	for rows.Next() {
+		var (
+			item                 SeriesSummary
+			coverID              sql.NullInt64
+			lastAt               sql.NullInt64
+			createdAt, updatedAt int64
+		)
+		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer,
+			&coverID, &createdAt, &updatedAt,
+			&item.BookCount, &item.ReadBookCount, &lastAt); err != nil {
+			return nil, 0, fmt.Errorf("store: 读取书架失败: %w", err)
+		}
+		item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)
+		if coverID.Valid {
+			item.CoverBookID = &coverID.Int64
+		}
+		if lastAt.Valid {
+			t := ts(lastAt.Int64)
+			item.LastReadAt = &t
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
 }
 
 // CountSeries 返回库内系列总数，用于书架分页。

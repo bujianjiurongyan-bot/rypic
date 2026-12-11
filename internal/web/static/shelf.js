@@ -64,9 +64,9 @@
     });
   }
 
-  function renderSeries(items) {
+  function renderSeries(items, append) {
     var grid = $("series-grid");
-    grid.textContent = "";
+    if (!append) grid.textContent = "";
     items.forEach(function (item) {
       var card = el("button", "series-card");
       card.type = "button";
@@ -136,26 +136,82 @@
     if (wrap) wrap.scrollTo({ top: 0, behavior: "smooth" });
   });
 
-  async function loadShelf() {
+  var PAGE_SIZE = 60;
+  var shelf = { q: "", sort: "recent", offset: 0, total: 0, loading: false };
+
+  async function loadShelf(append) {
+    if (shelf.loading) return;
+    shelf.loading = true;
     var hint = $("shelf-hint");
+    var more = $("more");
+    if (more) more.disabled = true;
+
+    var params = new URLSearchParams({
+      q: shelf.q,
+      sort: shelf.sort,
+      limit: String(PAGE_SIZE),
+      offset: String(append ? shelf.offset : 0)
+    });
+
     try {
-      var res = await fetch("api/shelf", { cache: "no-store" });
+      var res = await fetch("api/shelf?" + params.toString(), { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       var data = await res.json();
-      renderContinue(data.continue || []);
-      renderSeries(data.series || []);
-      if (!(data.series || []).length) {
-        hint.textContent = "书架是空的：去「设置」里扫描库目录";
+      var items = data.series || [];
+
+      if (!append) {
+        shelf.offset = 0;
+        renderContinue(data.continue || []);
+        renderSeries(items, false);
       } else {
-        hint.textContent = "共 " + (data.total || 0) + " 个系列";
+        renderSeries(items, true);
+      }
+
+      shelf.offset += items.length;
+      shelf.total = data.total || 0;
+
+      if (!items.length && !append) {
+        hint.textContent = shelf.q ? "没有匹配的系列" : "书架是空的：去「设置」里扫描库目录";
+      } else if (shelf.q) {
+        hint.textContent = "找到 " + shelf.total + " 个";
+      } else {
+        hint.textContent = "共 " + shelf.total + " 个系列";
+      }
+
+      if (more) {
+        more.hidden = shelf.offset >= shelf.total;
+        more.disabled = false;
+        more.textContent = "加载更多（" + shelf.offset + "/" + shelf.total + "）";
       }
     } catch (err) {
       hint.textContent = "读取失败：" + err.message;
+    } finally {
+      shelf.loading = false;
     }
   }
+
+  var searchTimer = null;
+  $("search").addEventListener("input", function (e) {
+    var value = e.target.value.trim();
+    if (searchTimer) clearTimeout(searchTimer);
+    // 输入停顿后再查，避免每敲一个字都打一次请求。
+    searchTimer = setTimeout(function () {
+      shelf.q = value;
+      loadShelf(false);
+    }, 300);
+  });
+
+  $("sort").addEventListener("change", function (e) {
+    shelf.sort = e.target.value;
+    loadShelf(false);
+  });
+
+  $("more").addEventListener("click", function () {
+    loadShelf(true);
+  });
 
   // 部分 WebView 会保留上次的滚动位置，复位我们自己的滚动容器即可。
   var wrap = $("wrap");
   if (wrap) wrap.scrollTop = 0;
-  loadShelf();
+  loadShelf(false);
 })();

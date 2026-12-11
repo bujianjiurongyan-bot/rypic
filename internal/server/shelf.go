@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/cover"
@@ -69,28 +70,35 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 		libraryID = id
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	keyword := strings.TrimSpace(r.URL.Query().Get("q"))
+	sortBy := r.URL.Query().Get("sort")
 
-	reading, err := s.opts.DB.ListContinueReading(ctx, 8)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	continueList := make([]readingView, 0, len(reading))
-	for _, item := range reading {
-		continueList = append(continueList, readingView{
-			BookID: item.BookID, BookTitle: item.BookTitle,
-			SeriesID: item.SeriesID, SeriesTitle: item.SeriesTitle,
-			Page: item.Page, Percent: item.Percent, UpdatedAt: item.UpdatedAt,
-			Cover: coverURL(item.BookID),
-		})
+	// 继续阅读只在首屏、无搜索时展示。
+	continueList := make([]readingView, 0, 8)
+	if offset == 0 && keyword == "" {
+		reading, err := s.opts.DB.ListContinueReading(ctx, 8)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		for _, item := range reading {
+			continueList = append(continueList, readingView{
+				BookID: item.BookID, BookTitle: item.BookTitle,
+				SeriesID: item.SeriesID, SeriesTitle: item.SeriesTitle,
+				Page: item.Page, Percent: item.Percent, UpdatedAt: item.UpdatedAt,
+				Cover: coverURL(item.BookID),
+			})
+		}
 	}
 
-	series, err := s.opts.DB.ListSeries(ctx, libraryID, 60, offset)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	total, err := s.opts.DB.CountSeries(ctx, libraryID)
+	series, total, err := s.opts.DB.ListShelf(ctx, store.ShelfQuery{
+		LibraryID: libraryID,
+		Keyword:   keyword,
+		Sort:      sortBy,
+		Limit:     limit,
+		Offset:    offset,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -114,6 +122,10 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 		"series":   views,
 		"total":    total,
 		"offset":   offset,
+		"limit":    limit,
+		"q":        keyword,
+		"sort":     sortBy,
+		"has_more": offset+len(views) < total,
 	})
 }
 

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/naming"
 )
 
 func newTestStore(t *testing.T) (*Store, context.Context) {
@@ -316,5 +318,60 @@ func TestBookmarkSettingAndScanJob(t *testing.T) {
 	}
 	if got, _ := s.GetScanJob(ctx, job.ID); got.Status != ScanStatusFailed {
 		t.Fatalf("中断任务状态未更新: %q", got.Status)
+	}
+}
+
+func TestListShelfSearchSortPaging(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, _ := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+
+	for _, item := range []struct{ title, writer string }{
+		{"B 作品", "作者X"},
+		{"A 作品", ""},
+		{"Ｃ 作品", ""}, // 全角，用来验证归一化
+	} {
+		if _, err := s.UpsertSeries(ctx, lib.ID, item.title, naming.Normalize(item.title), item.writer); err != nil {
+			t.Fatalf("写入系列失败: %v", err)
+		}
+	}
+
+	// 默认：全部 3 个。
+	list, total, err := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID, Limit: 60})
+	if err != nil || total != 3 || len(list) != 3 {
+		t.Fatalf("默认查询异常: %v total=%d len=%d", err, total, len(list))
+	}
+
+	// 标题排序：A、B、C（C 是全角，归一化后是 c）。
+	list, _, err = s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID, Sort: "title"})
+	if err != nil {
+		t.Fatalf("标题排序失败: %v", err)
+	}
+	if list[0].Title != "A 作品" || list[1].Title != "B 作品" {
+		t.Fatalf("标题排序不符合预期: %+v", list)
+	}
+
+	// 搜索作者。
+	list, total, err = s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID, Keyword: "作者x"})
+	if err != nil || total != 1 || len(list) != 1 || list[0].Title != "B 作品" {
+		t.Fatalf("按作者搜索异常: %v total=%d %+v", err, total, list)
+	}
+
+	// 搜索标题：全角输入应命中半角存储。
+	list, total, err = s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID, Keyword: "c 作品"})
+	if err != nil || total != 1 || len(list) != 1 {
+		t.Fatalf("归一化搜索异常: %v total=%d %+v", err, total, list)
+	}
+
+	// 分页。
+	page1, total, err := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID, Limit: 2, Offset: 0})
+	if err != nil || total != 3 || len(page1) != 2 {
+		t.Fatalf("第一页异常: %v total=%d len=%d", err, total, len(page1))
+	}
+	page2, _, err := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID, Limit: 2, Offset: 2})
+	if err != nil || len(page2) != 1 {
+		t.Fatalf("第二页异常: %v len=%d", err, len(page2))
+	}
+	if page1[0].ID == page2[0].ID {
+		t.Fatal("分页出现了重复项")
 	}
 }

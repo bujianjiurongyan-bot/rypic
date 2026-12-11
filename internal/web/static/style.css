@@ -428,6 +428,49 @@ dd {
   z-index: 20;
 }
 
+/* ---------- 书架工具栏 ---------- */
+
+.shelf-tools {
+  display: flex;
+  gap: 10px;
+  margin: 0 2px 20px;
+}
+
+.search {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.search::placeholder { color: var(--muted); }
+.search:focus { outline: none; border-color: var(--accent); }
+
+.sort {
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.more {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 20px;
+}
+
+.more[hidden] { display: none; }
+
 /* ---------- 阅读器 ---------- */
 
 .reader-body { background: #0b0c0f; }
