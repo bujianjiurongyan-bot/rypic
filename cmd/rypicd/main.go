@@ -17,7 +17,6 @@ import (
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
 	"gitee.com/bujianjiurongyan/rypic/internal/pages"
 	"gitee.com/bujianjiurongyan/rypic/internal/scanner"
-	"gitee.com/bujianjiurongyan/rypic/internal/scheduler"
 	"gitee.com/bujianjiurongyan/rypic/internal/server"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 )
@@ -67,12 +66,6 @@ func main() {
 	authorized := library.ParseAuthorized(os.Getenv(library.EnvAuthorizedPaths))
 	log.Printf("授权目录 %d 个: %v", len(authorized), authorized)
 	libs := library.New(db, authorized)
-	sc := scanner.New(db)
-
-	// 每日定时扫描（FR-26）：应用运行期间生效，可在设置页关闭。
-	schedCtx, stopSched := context.WithCancel(context.Background())
-	defer stopSched()
-	go scheduler.New(db, sc).Run(schedCtx)
 	covers, err := cover.New(filepath.Join(dataDir, "cache", "covers"))
 	if err != nil {
 		log.Fatalf("初始化封面缓存失败: %v", err)
@@ -88,7 +81,7 @@ func main() {
 			SocketPath: *socket,
 			DB:         db,
 			Libraries:  libs,
-			Scanner:    sc,
+			Scanner:    scanner.New(db),
 			Covers:     covers,
 			Pages:      pageCache,
 		}),
