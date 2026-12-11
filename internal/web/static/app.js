@@ -279,9 +279,59 @@
     }
   }
 
+  async function loadSettings() {
+    var hint = $("sched-hint");
+    if (!hint) return;
+    try {
+      var res = await fetch("api/settings", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      var data = await res.json();
+
+      $("daily-scan").value = data.daily_scan === "on" ? "on" : "off";
+
+      var hourSelect = $("daily-hour");
+      if (!hourSelect.options.length) {
+        for (var h = 0; h < 24; h++) {
+          var opt = document.createElement("option");
+          opt.value = String(h);
+          opt.textContent = (h < 10 ? "0" + h : String(h)) + ":00";
+          hourSelect.appendChild(opt);
+        }
+      }
+      var hour = parseInt(data.daily_scan_hour || "3", 10);
+      hourSelect.value = String(isNaN(hour) ? 3 : hour);
+      hint.textContent = "";
+    } catch (err) {
+      hint.textContent = "读取失败";
+    }
+  }
+
+  async function putSetting(key, value) {
+    try {
+      var res = await fetch("api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: key, value: value })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      $("sched-hint").textContent = "已保存";
+      setTimeout(function () { $("sched-hint").textContent = ""; }, 1500);
+    } catch (err) {
+      $("sched-hint").textContent = "保存失败：" + err.message;
+    }
+  }
+
+  $("daily-scan").addEventListener("change", function (e) {
+    putSetting("daily_scan", e.target.value);
+  });
+  $("daily-hour").addEventListener("change", function (e) {
+    putSetting("daily_scan_hour", e.target.value);
+  });
+
   var scrollBox = $("wrap");
   if (scrollBox) scrollBox.scrollTop = 0;
   load();
   loadLibraries();
   loadHidden();
+  loadSettings();
 })();
