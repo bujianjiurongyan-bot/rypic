@@ -70,5 +70,103 @@
     }
   }
 
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function renderAuthorized(listEl, authorized, libraries) {
+    listEl.textContent = "";
+    if (!authorized.length) {
+      listEl.appendChild(el("li", "empty",
+        "未检测到授权目录。请到飞牛应用中心 → 容颜漫库 → 设置 → 授权目录 授权漫画文件夹，再重启应用。"));
+      return;
+    }
+    var used = {};
+    libraries.forEach(function (lib) { used[lib.root_path] = true; });
+    authorized.forEach(function (path) {
+      var li = el("li", "lib-item");
+      li.appendChild(el("span", "path", path));
+      var btn = el("button", "btn", used[path] ? "已添加" : "设为库");
+      btn.type = "button";
+      btn.disabled = !!used[path];
+      btn.addEventListener("click", function () { addLibrary(path, btn); });
+      li.appendChild(btn);
+      listEl.appendChild(li);
+    });
+  }
+
+  function renderLibraries(listEl, libraries) {
+    listEl.textContent = "";
+    if (!libraries.length) {
+      listEl.appendChild(el("li", "empty", "还没有库，从上面的授权目录里选一个。"));
+      return;
+    }
+    libraries.forEach(function (lib) {
+      var li = el("li", "lib-item");
+      li.appendChild(el("span", "path", lib.name + " · " + lib.root_path));
+      var btn = el("button", "btn btn-danger", "移除");
+      btn.type = "button";
+      btn.addEventListener("click", function () { removeLibrary(lib.id, btn); });
+      li.appendChild(btn);
+      listEl.appendChild(li);
+    });
+  }
+
+  async function loadLibraries() {
+    var hint = $("lib-hint");
+    try {
+      var res = await fetch("api/libraries", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      var data = await res.json();
+      var libs = data.libraries || [];
+      renderAuthorized($("authorized-list"), data.authorized || [], libs);
+      renderLibraries($("library-list"), libs);
+      hint.textContent = "已添加 " + libs.length + " 个";
+    } catch (err) {
+      hint.textContent = "读取失败";
+    }
+  }
+
+  async function addLibrary(path, btn) {
+    btn.disabled = true;
+    btn.textContent = "添加中…";
+    try {
+      var res = await fetch("api/libraries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path })
+      });
+      if (!res.ok) {
+        var msg = "添加失败";
+        try {
+          var j = await res.json();
+          if (j && j.error) msg = j.error;
+        } catch (e) { /* 忽略解析失败 */ }
+        throw new Error(msg);
+      }
+      await loadLibraries();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "设为库";
+      $("lib-hint").textContent = err.message;
+    }
+  }
+
+  async function removeLibrary(id, btn) {
+    btn.disabled = true;
+    try {
+      var res = await fetch("api/libraries/" + id, { method: "DELETE" });
+      if (!res.ok && res.status !== 204) throw new Error("移除失败");
+      await loadLibraries();
+    } catch (err) {
+      btn.disabled = false;
+      $("lib-hint").textContent = err.message;
+    }
+  }
+
   load();
+  loadLibraries();
 })();

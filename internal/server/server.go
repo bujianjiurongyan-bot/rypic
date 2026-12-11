@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/library"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 	"gitee.com/bujianjiurongyan/rypic/internal/web"
 )
@@ -21,6 +22,7 @@ type Options struct {
 	DataDir    string
 	SocketPath string
 	DB         *store.Store
+	Libraries  *library.Manager
 }
 
 type Server struct {
@@ -42,6 +44,9 @@ func New(version string, opts Options) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/env", s.handleEnv)
+	mux.HandleFunc("GET /api/libraries", s.handleListLibraries)
+	mux.HandleFunc("POST /api/libraries", s.handleCreateLibrary)
+	mux.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
 	mux.Handle("/", noCacheHTML(fileServer))
 
 	s.handler = s.withGatewayPrefix(mux)
@@ -119,6 +124,10 @@ func (s *Server) dbStatus() map[string]any {
 }
 
 func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request) {
+	authorizedPaths := []string{}
+	if s.opts.Libraries != nil {
+		authorizedPaths = s.opts.Libraries.Authorized()
+	}
 	writeJSON(w, map[string]any{
 		"appname":     os.Getenv("TRIM_APPNAME"),
 		"appver":      os.Getenv("TRIM_APPVER"),
@@ -129,6 +138,7 @@ func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request) {
 		"sys_version": os.Getenv("TRIM_SYS_VERSION"),
 		"sys_arch":    os.Getenv("TRIM_SYS_ARCH"),
 		"run_user":    os.Getenv("TRIM_RUN_USERNAME"),
+		"authorized":  authorizedPaths,
 		"gateway": map[string]string{
 			"user_id":  r.Header.Get("X-Trim-Userid"),
 			"username": r.Header.Get("X-Trim-Username"),

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/library"
 	"gitee.com/bujianjiurongyan/rypic/internal/server"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 )
@@ -59,11 +60,16 @@ func main() {
 	}
 	log.Printf("数据库就绪: %s", db.Path())
 
+	authorized := library.ParseAuthorized(os.Getenv(library.EnvAuthorizedPaths))
+	log.Printf("授权目录 %d 个: %v", len(authorized), authorized)
+	libs := library.New(db, authorized)
+
 	srv := &http.Server{
 		Handler: server.New(version, server.Options{
 			DataDir:    dataDir,
 			SocketPath: *socket,
 			DB:         db,
+			Libraries:  libs,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
