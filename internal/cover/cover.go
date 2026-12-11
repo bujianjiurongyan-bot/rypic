@@ -6,12 +6,9 @@
 package cover
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"image"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,21 +16,8 @@ import (
 	"strings"
 	"sync"
 
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
-
-	"github.com/pdfcpu/pdfcpu/pkg/api"
-	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
-
+	"gitee.com/bujianjiurongyan/rypic/internal/pdf"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
-)
-
-const (
-	// minImageSide 小于该边长的图视为图标，不作为封面。
-	minImageSide = 200
-	// maxImageBytes 限制单张封面的读取上限，防止畸形 PDF 撑爆内存。
-	maxImageBytes = 32 << 20
 )
 
 // ErrNoCover 表示该卷暂时无法生成封面。
@@ -88,49 +72,11 @@ func (c *Cache) fromPDF(ctx context.Context, book store.Book) (string, string, e
 		return path, sniff(path), nil
 	}
 
-	f, err := os.Open(book.Path)
+	data, err := pdf.ExtractPageImage(ctx, book.Path, 1)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: 打开 PDF 失败: %v", ErrNoCover, err)
+		return "", "", fmt.Errorf("%w: %v", ErrNoCover, err)
 	}
-	defer func() { _ = f.Close() }()
-
-	conf := model.NewDefaultConfiguration()
-	conf.ValidationMode = model.ValidationRelaxed
-
-	// 取第一页中面积最大的一张图，忽略遮罩、缩略图与小图标。
-	// 注意 DCTDecode 的 Width/Height 可能为 0，需要解码图像头补尺寸。
-	var (
-		best     []byte
-		bestArea int
-	)
-	extractErr := api.ExtractImages(ctx, f, []string{"1"}, func(img model.Image, _ bool, _ int) error {
-		if img.IsImgMask || img.Thumb {
-			return nil
-		}
-		data, rerr := io.ReadAll(io.LimitReader(img.Reader, maxImageBytes))
-		if rerr != nil || len(data) == 0 {
-			return nil
-		}
-		w, h := img.Width, img.Height
-		if w <= 0 || h <= 0 {
-			if cfg, _, derr := image.DecodeConfig(bytes.NewReader(data)); derr == nil {
-				w, h = cfg.Width, cfg.Height
-			}
-		}
-		if w > 0 && h > 0 && (w < minImageSide || h < minImageSide) {
-			return nil
-		}
-		area := w * h
-		if best == nil || area > bestArea {
-			best, bestArea = data, area
-		}
-		return nil
-	}, conf)
-	if extractErr != nil || len(best) == 0 {
-		return "", "", fmt.Errorf("%w: PDF 首页没有可用图像", ErrNoCover)
-	}
-
-	if err := writeAtomic(path, best); err != nil {
+	if err := writeAtomic(path, data); err != nil {
 		return "", "", err
 	}
 	return path, sniff(path), nil

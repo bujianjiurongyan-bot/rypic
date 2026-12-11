@@ -15,15 +15,6 @@
     return Math.round(v * 100) + "%";
   }
 
-  var toastTimer = null;
-  function toast(message) {
-    var box = $("toast");
-    box.textContent = message;
-    box.hidden = false;
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { box.hidden = true; }, 2200);
-  }
-
   // coverBox 生成封面容器；无封面时显示占位文字。
   function coverBox(src) {
     var box = el("div", "cover");
@@ -66,7 +57,9 @@
       info.appendChild(el("p", "continue-sub", item.series_title + " · 第 " + item.page + " 页"));
       info.appendChild(progressBar(item.percent));
       card.appendChild(info);
-      card.addEventListener("click", function () { openSeries(item.series_id); });
+      card.addEventListener("click", function () {
+        location.href = "./reader.html?book=" + item.book_id;
+      });
       list.appendChild(card);
     });
   }
@@ -122,7 +115,7 @@
           row.appendChild(progressBar(book.percent));
         }
         row.addEventListener("click", function () {
-          toast("阅读器将在下一步加入");
+          location.href = "./reader.html?book=" + book.id;
         });
         list.appendChild(row);
       });

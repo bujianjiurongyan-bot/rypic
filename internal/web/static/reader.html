@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B0C0F">
+  <meta name="color-scheme" content="dark">
+  <title>阅读 · 容颜漫库</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body class="reader-body">
+  <div class="reader">
+    <header class="reader-bar">
+      <a class="navlink" href="./" id="back">← 书架</a>
+      <span class="reader-title" id="title">读取中…</span>
+      <button class="navlink" type="button" id="dir-toggle">从右到左</button>
+    </header>
+
+    <div class="reader-stage" id="stage">
+      <img class="page" id="page" alt="">
+      <button class="tap tap-prev" type="button" id="tap-prev" aria-label="上一页"></button>
+      <button class="tap tap-next" type="button" id="tap-next" aria-label="下一页"></button>
+      <p class="reader-tip" id="tip" hidden></p>
+    </div>
+
+    <footer class="reader-foot">
+      <span class="page-num" id="page-label">—</span>
+      <input class="slider" id="slider" type="range" min="1" max="1" value="1" step="1">
+    </footer>
+  </div>
+
+  <script src="./reader.js"></script>
+</body>
+</html>

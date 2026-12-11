@@ -12,6 +12,7 @@ import (
 	"image"
 	"io"
 	"os"
+	"strconv"
 
 	_ "image/gif"  // 注册解码器，供 image.DecodeConfig 使用
 	_ "image/jpeg" // 灰度/彩色扫描件常见格式
@@ -57,6 +58,60 @@ type Info struct {
 
 // ErrInvalid 表示文件不是可解析的 PDF。
 var ErrInvalid = errors.New("pdf: 无法解析的 PDF")
+
+// ErrNoImage 表示该页没有可直出的图像（典型是文字版 PDF）。
+var ErrNoImage = errors.New("pdf: 该页没有可用图像")
+
+// maxImageBytes 限制单页图像的读取上限，防止畸形 PDF 撑爆内存。
+const maxImageBytes = 32 << 20
+
+// ExtractPageImage 抽取指定页中面积最大的图像字节。
+// 对「抽图模式」的漫画做到零转码直出；文字版 PDF 会返回 ErrNoImage。
+func ExtractPageImage(ctx context.Context, path string, page int) ([]byte, error) {
+	if page <= 0 {
+		return nil, fmt.Errorf("pdf: 页码无效: %d", page)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("pdf: 打开文件失败: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	conf := model.NewDefaultConfiguration()
+	conf.ValidationMode = model.ValidationRelaxed
+
+	var (
+		best     []byte
+		bestArea int
+	)
+	err = api.ExtractImages(ctx, f, []string{strconv.Itoa(page)}, func(img model.Image, _ bool, _ int) error {
+		if img.IsImgMask || img.Thumb {
+			return nil
+		}
+		data, rerr := io.ReadAll(io.LimitReader(img.Reader, maxImageBytes))
+		if rerr != nil || len(data) == 0 {
+			return nil
+		}
+		w, h := ImageSize(img) // 注意：会消费 Reader，必须放在读取之后
+		if w <= 0 || h <= 0 {
+			if cfg, _, derr := image.DecodeConfig(bytes.NewReader(data)); derr == nil {
+				w, h = cfg.Width, cfg.Height
+			}
+		}
+		area := w * h
+		if best == nil || area > bestArea {
+			best, bestArea = data, area
+		}
+		return nil
+	}, conf)
+	if err != nil {
+		return nil, fmt.Errorf("pdf: 抽取第 %d 页失败: %w", page, err)
+	}
+	if len(best) == 0 {
+		return nil, fmt.Errorf("%w: 第 %d 页", ErrNoImage, page)
+	}
+	return best, nil
+}
 
 // samplePages 是用于判断类型的采样页数上限。
 const samplePages = 3

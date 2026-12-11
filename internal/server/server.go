@@ -13,6 +13,7 @@ import (
 
 	"gitee.com/bujianjiurongyan/rypic/internal/cover"
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
+	"gitee.com/bujianjiurongyan/rypic/internal/pages"
 	"gitee.com/bujianjiurongyan/rypic/internal/scanner"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 	"gitee.com/bujianjiurongyan/rypic/internal/web"
@@ -32,6 +33,7 @@ type Options struct {
 	Libraries  *library.Manager
 	Scanner    *scanner.Scanner
 	Covers     *cover.Cache
+	Pages      *pages.Cache
 }
 
 type Server struct {
@@ -62,6 +64,9 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("GET /api/series/{id}", s.handleSeriesDetail)
 	mux.HandleFunc("GET /api/books/{id}", s.handleBookDetail)
 	mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
+	mux.HandleFunc("GET /api/books/{id}/pages/{page}", s.handlePageImage)
+	mux.HandleFunc("PUT /api/books/{id}/progress", s.handleSaveProgress)
+	mux.HandleFunc("PUT /api/books/{id}/direction", s.handleSetDirection)
 	mux.Handle("/", noCacheHTML(fileServer))
 
 	s.handler = s.withGatewayPrefix(mux)

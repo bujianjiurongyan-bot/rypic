@@ -15,6 +15,7 @@ import (
 
 	"gitee.com/bujianjiurongyan/rypic/internal/cover"
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
+	"gitee.com/bujianjiurongyan/rypic/internal/pages"
 	"gitee.com/bujianjiurongyan/rypic/internal/scanner"
 	"gitee.com/bujianjiurongyan/rypic/internal/server"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
@@ -69,6 +70,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化封面缓存失败: %v", err)
 	}
+	pageCache, err := pages.New(filepath.Join(dataDir, "cache", "pages"))
+	if err != nil {
+		log.Fatalf("初始化页缓存失败: %v", err)
+	}
 
 	srv := &http.Server{
 		Handler: server.New(version, server.Options{
@@ -78,6 +83,7 @@ func main() {
 			Libraries:  libs,
 			Scanner:    scanner.New(db),
 			Covers:     covers,
+			Pages:      pageCache,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
