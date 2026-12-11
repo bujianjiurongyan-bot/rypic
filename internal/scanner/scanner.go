@@ -1,0 +1,328 @@
+// Package scanner 扫描库根目录，把漫画文件登记为「系列 → 卷」。
+//
+// 设计要点（需求 4.3）：
+//   - 增量：以路径 + 大小 + 修改时间判断，未变化直接跳过；
+//   - 只读：仅 Stat 与遍历，不写原始目录；
+//   - 单线程遍历：HDD 上一次读完，避免随机寻道；
+//   - 忽略系统垃圾文件与隐藏文件。
+package scanner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/naming"
+	"gitee.com/bujianjiurongyan/rypic/internal/store"
+)
+
+var (
+	// ErrScanning 表示该库已有扫描在进行。
+	ErrScanning = errors.New("scanner: 该库正在扫描")
+)
+
+// containerFormats 是压缩包/文档容器扩展名到格式名的映射。
+var containerFormats = map[string]string{
+	".pdf":  "pdf",
+	".cbz":  "cbz",
+	".zip":  "zip",
+	".cbr":  "cbr",
+	".rar":  "rar",
+	".cb7":  "cb7",
+	".7z":   "7z",
+	".epub": "epub",
+}
+
+var imageExts = map[string]bool{
+	".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
+	".gif": true, ".bmp": true, ".avif": true,
+}
+
+// skipDirs 是需要整目录跳过的系统垃圾目录。
+var skipDirs = map[string]bool{
+	"__MACOSX": true, "@eaDir": true, "#recycle": true, ".git": true,
+	"$RECYCLE.BIN": true, "System Volume Information": true,
+}
+
+// skipFiles 是需要忽略的系统垃圾文件。
+var skipFiles = map[string]bool{
+	".ds_store": true, "thumbs.db": true, "desktop.ini": true,
+}
+
+// Options 控制扫描行为。
+type Options struct {
+	// Progress 在每处理若干项后回调，用于前端展示进度。
+	Progress func(done, total int, current string)
+}
+
+// Result 是一次扫描的统计。
+type Result struct {
+	JobID   int64
+	Total   int
+	Added   int
+	Updated int
+	Skipped int
+	Failed  int
+	Errors  []string
+}
+
+// Scanner 串行执行扫描任务，并保证同一个库不会被并发扫描。
+type Scanner struct {
+	st      *store.Store
+	mu      sync.Mutex
+	running map[int64]bool
+}
+
+// New 创建扫描器。
+func New(st *store.Store) *Scanner {
+	return &Scanner{st: st, running: make(map[int64]bool)}
+}
+
+// item 是待处理的一卷（一个容器文件或一个散图目录）。
+type item struct {
+	path      string
+	isDir     bool
+	format    string
+	size      int64
+	mtime     int64
+	pageCount int
+	info      naming.Info
+	seriesDir string // 用于归组的父目录，空表示文件位于库根
+}
+
+// Scan 扫描指定库。返回后 job 已落库为 done 或 failed。
+func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Result, error) {
+	lib, err := s.st.GetLibrary(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	if !s.begin(libraryID) {
+		return nil, ErrScanning
+	}
+	defer s.end(libraryID)
+
+	job, err := s.st.CreateScanJob(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	res := &Result{JobID: job.ID}
+
+	finish := func(status, errMsg string) {
+		now := time.Now()
+		job.Status = status
+		job.Error = errMsg
+		job.Total = res.Total
+		job.Done = res.Total
+		job.FinishedAt = &now
+		_ = s.st.UpdateScanJob(context.WithoutCancel(ctx), *job)
+	}
+
+	items, walkErrs := collect(lib.RootPath)
+	res.Total = len(items)
+	for _, e := range walkErrs {
+		res.Failed++
+		res.Errors = append(res.Errors, e)
+	}
+	job.Total = res.Total
+	job.Status = store.ScanStatusRunning
+	if err := s.st.UpdateScanJob(ctx, *job); err != nil {
+		return res, err
+	}
+
+	for i, it := range items {
+		if err := ctx.Err(); err != nil {
+			finish(store.ScanStatusCanceled, "用户取消")
+			return res, err
+		}
+		if err := s.process(ctx, lib.ID, lib.RootPath, it, res); err != nil {
+			res.Failed++
+			if len(res.Errors) < 50 {
+				res.Errors = append(res.Errors, it.path+": "+err.Error())
+			}
+		}
+		// 每 20 项刷一次进度，减少 SQLite 写入。
+		if (i+1)%20 == 0 || i+1 == len(items) {
+			job.Done = i + 1
+			job.Current = it.path
+			_ = s.st.UpdateScanJob(context.WithoutCancel(ctx), *job)
+			if opt.Progress != nil {
+				opt.Progress(i+1, len(items), it.path)
+			}
+		}
+	}
+
+	status := store.ScanStatusDone
+	errMsg := ""
+	if res.Failed > 0 {
+		errMsg = fmt.Sprintf("%d 项处理失败", res.Failed)
+	}
+	finish(status, errMsg)
+	_ = s.st.TouchLibraryScanned(context.WithoutCancel(ctx), lib.ID, time.Now())
+	return res, nil
+}
+
+// process 处理单项：归组、写系列与卷。
+func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it item, res *Result) error {
+	seriesTitle, writer := it.info.Title, it.info.Author
+	if it.seriesDir != "" {
+		si := naming.Parse(it.seriesDir)
+		seriesTitle, writer = si.Title, si.Author
+	}
+	if seriesTitle == "" {
+		seriesTitle = filepath.Base(it.path)
+	}
+
+	series, err := s.st.UpsertSeries(ctx, libraryID, seriesTitle, naming.Normalize(seriesTitle), writer)
+	if err != nil {
+		return err
+	}
+
+	existing, err := s.st.GetBookByPath(ctx, it.path)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if existing != nil && existing.Size == it.size && existing.Mtime == it.mtime && existing.PageCount == it.pageCount {
+		res.Skipped++
+		return nil
+	}
+
+	book := store.Book{
+		SeriesID:  series.ID,
+		Path:      it.path,
+		Title:     it.info.Title,
+		Volume:    it.info.Volume,
+		Size:      it.size,
+		Mtime:     it.mtime,
+		Format:    it.format,
+		PageCount: it.pageCount,
+	}
+	if _, err := s.st.UpsertBook(ctx, book); err != nil {
+		return err
+	}
+	if existing == nil {
+		res.Added++
+	} else {
+		res.Updated++
+	}
+	return nil
+}
+
+func (s *Scanner) begin(id int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running[id] {
+		return false
+	}
+	s.running[id] = true
+	return true
+}
+
+func (s *Scanner) end(id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.running, id)
+}
+
+// collect 遍历库根目录，返回待处理项与遍历错误。
+// 散图目录按「一目录一卷」聚合，目录内图片数作为页数初值。
+func collect(root string) ([]item, []string) {
+	var items []item
+	var errs []string
+
+	imageCounts := make(map[string]int)
+	dirMod := make(map[string]fs.FileInfo)
+	hasContainer := make(map[string]bool)
+
+	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			errs = append(errs, path+": "+err.Error())
+			if d != nil && d.IsDir() && path != root {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if path != root {
+				if skipDirs[name] || strings.HasPrefix(name, ".") {
+					return fs.SkipDir
+				}
+			}
+			return nil
+		}
+
+		lower := strings.ToLower(name)
+		if skipFiles[lower] || strings.HasPrefix(name, ".") {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		dir := filepath.Dir(path)
+
+		if format, ok := containerFormats[ext]; ok {
+			info, statErr := d.Info()
+			if statErr != nil {
+				errs = append(errs, path+": "+statErr.Error())
+				return nil
+			}
+			hasContainer[dir] = true
+			items = append(items, item{
+				path:      path,
+				format:    format,
+				size:      info.Size(),
+				mtime:     info.ModTime().Unix(),
+				info:      naming.Parse(name),
+				seriesDir: seriesOf(dir, root),
+			})
+			return nil
+		}
+
+		if imageExts[ext] {
+			imageCounts[dir]++
+			if dirMod[dir] == nil {
+				if info, statErr := os.Stat(dir); statErr == nil {
+					dirMod[dir] = info
+				}
+			}
+		}
+		return nil
+	})
+	if walkErr != nil {
+		errs = append(errs, walkErr.Error())
+	}
+
+	for dir, count := range imageCounts {
+		// 目录内已有压缩包/PDF 时，图片视为该容器的内容，不再单独成卷。
+		if hasContainer[dir] || dir == root {
+			continue
+		}
+		var size, mtime int64
+		if info := dirMod[dir]; info != nil {
+			mtime = info.ModTime().Unix()
+		}
+		items = append(items, item{
+			path:      dir,
+			isDir:     true,
+			format:    "images",
+			size:      size,
+			mtime:     mtime,
+			pageCount: count,
+			info:      naming.Parse(filepath.Base(dir)),
+			seriesDir: seriesOf(filepath.Dir(dir), root),
+		})
+	}
+	return items, errs
+}
+
+// seriesOf 决定归组目录：父目录优先，库根下的文件/目录各自成系列。
+func seriesOf(dir, root string) string {
+	if dir == root || dir == "." {
+		return ""
+	}
+	return filepath.Base(dir)
+}

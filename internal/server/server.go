@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"runtime"
@@ -11,9 +12,14 @@ import (
 	"time"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
+	"gitee.com/bujianjiurongyan/rypic/internal/scanner"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 	"gitee.com/bujianjiurongyan/rypic/internal/web"
 )
+
+func (s *Server) logf(format string, args ...any) {
+	log.Printf(format, args...)
+}
 
 // GatewayPrefix 必须与 manifest 的 appname 以及 ui/config 中的 gatewayPrefix 保持一致。
 const GatewayPrefix = "/app/rypic"
@@ -23,6 +29,7 @@ type Options struct {
 	SocketPath string
 	DB         *store.Store
 	Libraries  *library.Manager
+	Scanner    *scanner.Scanner
 }
 
 type Server struct {
@@ -47,6 +54,8 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("GET /api/libraries", s.handleListLibraries)
 	mux.HandleFunc("POST /api/libraries", s.handleCreateLibrary)
 	mux.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
+	mux.HandleFunc("POST /api/libraries/{id}/scan", s.handleStartScan)
+	mux.HandleFunc("GET /api/libraries/{id}/scan", s.handleScanStatus)
 	mux.Handle("/", noCacheHTML(fileServer))
 
 	s.handler = s.withGatewayPrefix(mux)

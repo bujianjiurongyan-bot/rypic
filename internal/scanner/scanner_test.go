@@ -1,0 +1,141 @@
+package scanner
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/store"
+)
+
+func writeFile(t *testing.T, path string, size int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("创建目录失败: %v", err)
+	}
+	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
+		t.Fatalf("写入文件失败: %v", err)
+	}
+}
+
+func newScanner(t *testing.T, root string) (*Scanner, *store.Store, int64) {
+	t.Helper()
+	st, err := store.OpenInDataDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("打开数据库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := st.CreateLibrary(context.Background(), "漫画", root)
+	if err != nil {
+		t.Fatalf("创建库失败: %v", err)
+	}
+	return New(st), st, lib.ID
+}
+
+func TestScanTree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "comics")
+	writeFile(t, filepath.Join(root, "系列A", "01.pdf"), 10)
+	writeFile(t, filepath.Join(root, "系列A", "02.pdf"), 20)
+	writeFile(t, filepath.Join(root, "系列A", "__MACOSX", "._01.pdf"), 1)
+	writeFile(t, filepath.Join(root, "系列A", "Thumbs.db"), 1)
+	writeFile(t, filepath.Join(root, "系列A", ".DS_Store"), 1)
+	writeFile(t, filepath.Join(root, "系列B", "第01卷", "001.jpg"), 5)
+	writeFile(t, filepath.Join(root, "系列B", "第01卷", "002.jpg"), 5)
+	writeFile(t, filepath.Join(root, ".hidden", "hidden.pdf"), 5)
+	writeFile(t, filepath.Join(root, "单本.pdf"), 30)
+
+	s, st, libID := newScanner(t, root)
+	ctx := context.Background()
+
+	var progressCalls int
+	res, err := s.Scan(ctx, libID, Options{Progress: func(done, total int, current string) {
+		progressCalls++
+		if done > total {
+			t.Errorf("进度超出总数: %d/%d", done, total)
+		}
+	}})
+	if err != nil {
+		t.Fatalf("扫描失败: %v", err)
+	}
+
+	if res.Added != 4 {
+		t.Fatalf("新增 = %d，期望 4（2 个 PDF + 1 个散图目录 + 1 个根目录单本）", res.Added)
+	}
+	if res.Failed != 0 {
+		t.Fatalf("失败 = %d，期望 0：%v", res.Failed, res.Errors)
+	}
+	if progressCalls == 0 {
+		t.Fatal("进度回调未被调用")
+	}
+
+	// 归组检查：库根单本自成系列。
+	series, err := st.ListSeries(ctx, libID, 60, 0)
+	if err != nil {
+		t.Fatalf("查询书架失败: %v", err)
+	}
+	if len(series) != 3 {
+		t.Fatalf("系列数 = %d，期望 3：%+v", len(series), series)
+	}
+
+	// 散图目录页数 = 图片数。
+	var found bool
+	for _, sr := range series {
+		books, err := st.ListBooksBySeries(ctx, sr.ID)
+		if err != nil {
+			t.Fatalf("查询卷失败: %v", err)
+		}
+		for _, b := range books {
+			if b.Format == "images" {
+				found = true
+				if b.PageCount != 2 {
+					t.Fatalf("散图页数 = %d，期望 2", b.PageCount)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("没有识别出散图目录")
+	}
+
+	// 垃圾文件不应进入库。
+	for _, sr := range series {
+		books, _ := st.ListBooksBySeries(ctx, sr.ID)
+		for _, b := range books {
+			if filepath.Base(b.Path) == "Thumbs.db" || filepath.Base(b.Path) == ".DS_Store" {
+				t.Fatalf("垃圾文件被收录: %s", b.Path)
+			}
+		}
+	}
+
+	// 第二次扫描：全部跳过。
+	res2, err := s.Scan(ctx, libID, Options{})
+	if err != nil {
+		t.Fatalf("重复扫描失败: %v", err)
+	}
+	if res2.Added != 0 || res2.Updated != 0 || res2.Skipped != res.Added {
+		t.Fatalf("增量结果异常: %+v", res2)
+	}
+
+	// 修改一个文件：应记为更新。
+	writeFile(t, filepath.Join(root, "系列A", "01.pdf"), 99)
+	res3, err := s.Scan(ctx, libID, Options{})
+	if err != nil {
+		t.Fatalf("第三次扫描失败: %v", err)
+	}
+	if res3.Updated != 1 {
+		t.Fatalf("更新数 = %d，期望 1：%+v", res3.Updated, res3)
+	}
+
+	// 扫描任务应已落库为 done。
+	job, err := st.LatestScanJob(ctx, libID)
+	if err != nil {
+		t.Fatalf("查询扫描任务失败: %v", err)
+	}
+	if job.Status != store.ScanStatusDone {
+		t.Fatalf("任务状态 = %q，期望 done", job.Status)
+	}
+	if lib, _ := st.GetLibrary(ctx, libID); lib.LastScanAt == nil {
+		t.Fatal("库的扫描时间未更新")
+	}
+}

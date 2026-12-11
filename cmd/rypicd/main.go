@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
+	"gitee.com/bujianjiurongyan/rypic/internal/scanner"
 	"gitee.com/bujianjiurongyan/rypic/internal/server"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
 )
@@ -70,6 +71,7 @@ func main() {
 			SocketPath: *socket,
 			DB:         db,
 			Libraries:  libs,
+			Scanner:    scanner.New(db),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

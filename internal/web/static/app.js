@@ -107,10 +107,17 @@
     libraries.forEach(function (lib) {
       var li = el("li", "lib-item");
       li.appendChild(el("span", "path", lib.name + " · " + lib.root_path));
-      var btn = el("button", "btn btn-danger", "移除");
-      btn.type = "button";
-      btn.addEventListener("click", function () { removeLibrary(lib.id, btn); });
-      li.appendChild(btn);
+
+      var scanBtn = el("button", "btn", "扫描");
+      scanBtn.type = "button";
+      scanBtn.addEventListener("click", function () { scanLibrary(lib.id, scanBtn); });
+      li.appendChild(scanBtn);
+
+      var delBtn = el("button", "btn btn-danger", "移除");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", function () { removeLibrary(lib.id, delBtn); });
+      li.appendChild(delBtn);
+
       listEl.appendChild(li);
     });
   }
@@ -164,6 +171,52 @@
     } catch (err) {
       btn.disabled = false;
       $("lib-hint").textContent = err.message;
+    }
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  async function scanLibrary(id, btn) {
+    var hint = $("lib-hint");
+    btn.disabled = true;
+    try {
+      var res = await fetch("api/libraries/" + id + "/scan", { method: "POST" });
+      if (!res.ok) {
+        var msg = "启动扫描失败";
+        try {
+          var j = await res.json();
+          if (j && j.error) msg = j.error;
+        } catch (e) { /* 忽略 */ }
+        throw new Error(msg);
+      }
+      hint.textContent = "扫描中…";
+
+      for (var i = 0; i < 1800; i++) {
+        await sleep(1000);
+        var r = await fetch("api/libraries/" + id + "/scan", { cache: "no-store" });
+        if (r.status === 204) break;
+        if (!r.ok) throw new Error("读取扫描状态失败");
+        var job = await r.json();
+        if (job.status === "running") {
+          hint.textContent = "扫描中 " + job.done + "/" + job.total +
+            (job.current ? " · " + job.current : "");
+          continue;
+        }
+        if (job.status === "done") {
+          hint.textContent = "扫描完成：共 " + job.total + " 项" + (job.error ? "（" + job.error + "）" : "");
+        } else {
+          hint.textContent = "扫描结束：" + job.status + (job.error ? " · " + job.error : "");
+        }
+        break;
+      }
+    } catch (err) {
+      hint.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+      load();
+      loadLibraries();
     }
   }
 
