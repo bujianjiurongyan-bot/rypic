@@ -98,6 +98,7 @@ const (
 type ContinueReading struct {
 	BookID      int64
 	BookTitle   string
+	SeriesID    int64
 	SeriesTitle string
 	Page        int
 	Percent     float64

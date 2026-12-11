@@ -56,11 +56,9 @@ func (s *Store) GetSeries(ctx context.Context, id int64) (*Series, error) {
 // SeriesSummary 是书架一行：系列信息 + 卷数与整体进度。
 type SeriesSummary struct {
 	Series
-	BookCount       int
-	ReadBookCount   int
-	CoverBookID     *int64
-	LastReadPercent float64
-	LastReadAt      *time.Time
+	BookCount     int
+	ReadBookCount int
+	LastReadAt    *time.Time
 }
 
 // ListSeries 返回书架列表，按最近活动倒序。
@@ -69,7 +67,10 @@ func (s *Store) ListSeries(ctx context.Context, libraryID int64, limit, offset i
 		limit = 60
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT s.id, s.library_id, s.title, s.sort_title, s.writer, s.cover_book_id,
+		SELECT s.id, s.library_id, s.title, s.sort_title, s.writer,
+		       COALESCE(s.cover_book_id,
+		                (SELECT b2.id FROM book b2 WHERE b2.series_id = s.id
+		                 ORDER BY b2.volume, b2.id LIMIT 1)) AS cover_id,
 		       s.created_at, s.updated_at,
 		       COUNT(b.id) AS book_count,
 		       COALESCE(SUM(CASE WHEN p.book_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS read_count,
@@ -208,6 +209,47 @@ func (s *Store) ListBooksBySeries(ctx context.Context, seriesID int64) ([]Book, 
 		}
 		b.AddedAt = ts(addedAt)
 		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// BookWithProgress 是系列详情页的一行：卷信息 + 阅读进度。
+type BookWithProgress struct {
+	Book
+	Page    int
+	Percent float64
+	Read    bool
+}
+
+// ListBooksWithProgress 返回系列下的卷与各自进度，按卷号排序。
+func (s *Store) ListBooksWithProgress(ctx context.Context, seriesID int64) ([]BookWithProgress, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT b.id, b.series_id, b.path, b.title, b.volume, b.size, b.mtime,
+		       b.format, b.page_count, b.pdf_mode, b.added_at,
+		       COALESCE(p.page, 0), COALESCE(p.percent, 0)
+		FROM book b
+		LEFT JOIN progress p ON p.book_id = b.id
+		WHERE b.series_id = ?
+		ORDER BY b.volume, b.id`, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询卷进度失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []BookWithProgress
+	for rows.Next() {
+		var (
+			item    BookWithProgress
+			addedAt int64
+		)
+		if err := rows.Scan(&item.ID, &item.SeriesID, &item.Path, &item.Title, &item.Volume,
+			&item.Size, &item.Mtime, &item.Format, &item.PageCount, &item.PDFMode, &addedAt,
+			&item.Page, &item.Percent); err != nil {
+			return nil, fmt.Errorf("store: 读取卷进度失败: %w", err)
+		}
+		item.AddedAt = ts(addedAt)
+		item.Read = item.Page > 0
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }

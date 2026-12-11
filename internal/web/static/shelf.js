@@ -1,0 +1,162 @@
+(function () {
+  "use strict";
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function pct(v) {
+    if (!v || v <= 0) return "";
+    return Math.round(v * 100) + "%";
+  }
+
+  var toastTimer = null;
+  function toast(message) {
+    var box = $("toast");
+    box.textContent = message;
+    box.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { box.hidden = true; }, 2200);
+  }
+
+  // coverBox 生成封面容器；无封面时显示占位文字。
+  function coverBox(src, label) {
+    var box = el("div", "cover");
+    var img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = "";
+    img.addEventListener("error", function () {
+      img.remove();
+      box.classList.add("cover-empty");
+      box.textContent = label || "无封面";
+    });
+    img.src = src;
+    box.appendChild(img);
+    return box;
+  }
+
+  function progressBar(percent) {
+    var bar = el("div", "bar");
+    var fill = el("div", "bar-fill");
+    fill.style.width = Math.max(0, Math.min(100, Math.round((percent || 0) * 100))) + "%";
+    bar.appendChild(fill);
+    return bar;
+  }
+
+  function renderContinue(items) {
+    var section = $("continue-section");
+    var list = $("continue-list");
+    list.textContent = "";
+    if (!items.length) {
+      section.hidden = true;
+      return;
+    }
+    section.hidden = false;
+    items.forEach(function (item) {
+      var card = el("button", "continue-card");
+      card.type = "button";
+      card.appendChild(coverBox(item.cover, "续读"));
+      var info = el("div", "continue-info");
+      info.appendChild(el("p", "continue-title", item.book_title || item.series_title));
+      info.appendChild(el("p", "continue-sub", item.series_title + " · 第 " + item.page + " 页"));
+      info.appendChild(progressBar(item.percent));
+      card.appendChild(info);
+      card.addEventListener("click", function () { openSeries(item.series_id); });
+      list.appendChild(card);
+    });
+  }
+
+  function renderSeries(items) {
+    var grid = $("series-grid");
+    grid.textContent = "";
+    items.forEach(function (item) {
+      var card = el("button", "series-card");
+      card.type = "button";
+      card.appendChild(coverBox(item.cover, item.title));
+      card.appendChild(el("p", "series-title", item.title));
+      var meta = item.book_count + " 卷";
+      if (item.read_count) meta += " · 已读 " + item.read_count;
+      card.appendChild(el("p", "series-meta", meta));
+      card.addEventListener("click", function () { openSeries(item.id); });
+      grid.appendChild(card);
+    });
+  }
+
+  async function openSeries(id) {
+    var section = $("detail-section");
+    var list = $("volume-list");
+    section.hidden = false;
+    $("detail-title").textContent = "读取中…";
+    list.textContent = "";
+    section.scrollIntoView({ behavior: "smooth", block: "start" });
+
+    try {
+      var res = await fetch("api/series/" + id, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      var data = await res.json();
+      $("detail-title").textContent = data.series.title +
+        (data.series.writer ? " · " + data.series.writer : "");
+
+      (data.books || []).forEach(function (book) {
+        var row = el("button", "volume-row");
+        row.type = "button";
+
+        var main = el("div", "volume-main");
+        var name = book.volume ? book.volume + " · " + book.title : book.title;
+        main.appendChild(el("p", "volume-title", name));
+
+        var meta = book.format.toUpperCase();
+        if (book.page_count) meta += " · " + book.page_count + " 页";
+        if (book.page) meta += " · 读到第 " + book.page + " 页";
+        main.appendChild(el("p", "volume-meta", meta));
+        row.appendChild(main);
+
+        if (book.percent > 0) {
+          row.appendChild(progressBar(book.percent));
+        }
+        row.addEventListener("click", function () {
+          toast("阅读器将在下一步加入");
+        });
+        list.appendChild(row);
+      });
+
+      if (!(data.books || []).length) {
+        list.appendChild(el("p", "empty", "这个系列下还没有可读的文件。"));
+      }
+    } catch (err) {
+      $("detail-title").textContent = "读取失败";
+      list.appendChild(el("p", "empty", err.message));
+    }
+  }
+
+  $("detail-back").addEventListener("click", function (e) {
+    e.preventDefault();
+    $("detail-section").hidden = true;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  async function loadShelf() {
+    var hint = $("shelf-hint");
+    try {
+      var res = await fetch("api/shelf", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      var data = await res.json();
+      renderContinue(data.continue || []);
+      renderSeries(data.series || []);
+      if (!(data.series || []).length) {
+        hint.textContent = "书架是空的：去「设置」里扫描库目录";
+      } else {
+        hint.textContent = "共 " + (data.total || 0) + " 个系列";
+      }
+    } catch (err) {
+      hint.textContent = "读取失败：" + err.message;
+    }
+  }
+
+  loadShelf();
+})();

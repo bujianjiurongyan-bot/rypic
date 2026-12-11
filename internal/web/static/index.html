@@ -17,68 +17,37 @@
           <p class="sub">RYPIC · 私人漫画书架</p>
         </div>
       </div>
-      <span class="ver" id="ver">v0.1.0</span>
+      <a class="navlink" href="./settings.html">设置</a>
     </header>
 
     <main>
-      <section class="card">
-        <div class="card-head">
-          <h2>运行状态</h2>
-          <span class="pill pill-wait" id="status">检查中…</span>
+      <section class="shelf-section" id="continue-section" hidden>
+        <div class="section-head">
+          <h2>继续阅读</h2>
         </div>
-        <dl class="grid" id="env">
-          <div><dt>版本</dt><dd id="k-version">—</dd></div>
-          <div><dt>架构</dt><dd id="k-arch">—</dd></div>
-          <div><dt>运行时长</dt><dd id="k-uptime">—</dd></div>
-          <div><dt>进程号</dt><dd id="k-pid">—</dd></div>
-          <div class="wide"><dt>数据目录</dt><dd id="k-data">—</dd></div>
-          <div class="wide"><dt>Socket</dt><dd id="k-socket">—</dd></div>
-        </dl>
+        <div class="continue-list" id="continue-list"></div>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>访问来源</h2>
-          <span class="hint" id="gateway-hint">读取中…</span>
+      <section class="shelf-section">
+        <div class="section-head">
+          <h2>全部系列</h2>
+          <span class="hint" id="shelf-hint">读取中…</span>
         </div>
-        <dl class="grid">
-          <div><dt>网关用户</dt><dd id="k-user">—</dd></div>
-          <div><dt>管理员</dt><dd id="k-admin">—</dd></div>
-          <div class="wide"><dt>请求路径</dt><dd id="k-path">—</dd></div>
-        </dl>
+        <div class="series-grid" id="series-grid"></div>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>数据库</h2>
-          <span class="hint" id="db-hint">读取中…</span>
+      <section class="shelf-section" id="detail-section" hidden>
+        <div class="section-head">
+          <a class="navlink" href="#" id="detail-back">← 返回书架</a>
+          <h2 id="detail-title"></h2>
         </div>
-        <dl class="grid">
-          <div><dt>结构版本</dt><dd id="k-schema">—</dd></div>
-          <div><dt>藏书数</dt><dd id="k-books">—</dd></div>
-          <div class="wide"><dt>数据库文件</dt><dd id="k-dbpath">—</dd></div>
-        </dl>
+        <div class="volume-list" id="volume-list"></div>
       </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>库目录</h2>
-          <span class="hint" id="lib-hint">读取中…</span>
-        </div>
-        <div class="lib-block">
-          <p class="lib-title">飞牛授权目录（在飞牛应用设置里授权）</p>
-          <ul class="lib-list" id="authorized-list"></ul>
-        </div>
-        <div class="lib-block">
-          <p class="lib-title">已添加的库</p>
-          <ul class="lib-list" id="library-list"></ul>
-        </div>
-      </section>
-
-      <p class="note">M1 进行中：库目录已可用，扫描、书架与阅读器随后加入。</p>
     </main>
   </div>
 
-  <script src="./app.js"></script>
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="./shelf.js"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/cover"
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
 	"gitee.com/bujianjiurongyan/rypic/internal/scanner"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
@@ -30,6 +31,7 @@ type Options struct {
 	DB         *store.Store
 	Libraries  *library.Manager
 	Scanner    *scanner.Scanner
+	Covers     *cover.Cache
 }
 
 type Server struct {
@@ -56,6 +58,10 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
 	mux.HandleFunc("POST /api/libraries/{id}/scan", s.handleStartScan)
 	mux.HandleFunc("GET /api/libraries/{id}/scan", s.handleScanStatus)
+	mux.HandleFunc("GET /api/shelf", s.handleShelf)
+	mux.HandleFunc("GET /api/series/{id}", s.handleSeriesDetail)
+	mux.HandleFunc("GET /api/books/{id}", s.handleBookDetail)
+	mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 	mux.Handle("/", noCacheHTML(fileServer))
 
 	s.handler = s.withGatewayPrefix(mux)

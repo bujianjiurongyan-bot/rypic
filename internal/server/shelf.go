@@ -1,0 +1,217 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/cover"
+	"gitee.com/bujianjiurongyan/rypic/internal/store"
+)
+
+type readingView struct {
+	BookID      int64     `json:"book_id"`
+	BookTitle   string    `json:"book_title"`
+	SeriesID    int64     `json:"series_id"`
+	SeriesTitle string    `json:"series_title"`
+	Page        int       `json:"page"`
+	Percent     float64   `json:"percent"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Cover       string    `json:"cover"`
+}
+
+type seriesView struct {
+	ID          int64      `json:"id"`
+	Title       string     `json:"title"`
+	Writer      string     `json:"writer"`
+	BookCount   int        `json:"book_count"`
+	ReadCount   int        `json:"read_count"`
+	LastReadAt  *time.Time `json:"last_read_at"`
+	CoverBookID *int64     `json:"cover_book_id"`
+	Cover       string     `json:"cover"`
+}
+
+type bookView struct {
+	ID        int64     `json:"id"`
+	SeriesID  int64     `json:"series_id"`
+	Title     string    `json:"title"`
+	Volume    string    `json:"volume"`
+	Format    string    `json:"format"`
+	PageCount int       `json:"page_count"`
+	PDFMode   string    `json:"pdf_mode"`
+	Page      int       `json:"page"`
+	Percent   float64   `json:"percent"`
+	AddedAt   time.Time `json:"added_at"`
+	Cover     string    `json:"cover"`
+}
+
+func coverURL(bookID int64) string {
+	return "api/books/" + strconv.FormatInt(bookID, 10) + "/cover"
+}
+
+// handleShelf 返回书架：继续阅读 + 系列列表。
+func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
+		return
+	}
+	ctx := r.Context()
+
+	var libraryID int64
+	if v := r.URL.Query().Get("library"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "库参数无效")
+			return
+		}
+		libraryID = id
+	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+
+	reading, err := s.opts.DB.ListContinueReading(ctx, 8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	continueList := make([]readingView, 0, len(reading))
+	for _, item := range reading {
+		continueList = append(continueList, readingView{
+			BookID: item.BookID, BookTitle: item.BookTitle,
+			SeriesID: item.SeriesID, SeriesTitle: item.SeriesTitle,
+			Page: item.Page, Percent: item.Percent, UpdatedAt: item.UpdatedAt,
+			Cover: coverURL(item.BookID),
+		})
+	}
+
+	series, err := s.opts.DB.ListSeries(ctx, libraryID, 60, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	total, err := s.opts.DB.CountSeries(ctx, libraryID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	views := make([]seriesView, 0, len(series))
+	for _, item := range series {
+		v := seriesView{
+			ID: item.ID, Title: item.Title, Writer: item.Writer,
+			BookCount: item.BookCount, ReadCount: item.ReadBookCount,
+			LastReadAt: item.LastReadAt, CoverBookID: item.CoverBookID,
+		}
+		if item.CoverBookID != nil {
+			v.Cover = coverURL(*item.CoverBookID)
+		}
+		views = append(views, v)
+	}
+
+	writeJSON(w, map[string]any{
+		"continue": continueList,
+		"series":   views,
+		"total":    total,
+		"offset":   offset,
+	})
+}
+
+// handleSeriesDetail 返回系列详情与各卷进度。
+func (s *Server) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "系列 ID 无效")
+		return
+	}
+	series, err := s.opts.DB.GetSeries(r.Context(), id)
+	if err != nil {
+		writeError(w, libraryErrorStatus(err), err.Error())
+		return
+	}
+	books, err := s.opts.DB.ListBooksWithProgress(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	views := make([]bookView, 0, len(books))
+	for _, b := range books {
+		views = append(views, bookView{
+			ID: b.ID, SeriesID: b.SeriesID, Title: b.Title, Volume: b.Volume,
+			Format: b.Format, PageCount: b.PageCount, PDFMode: b.PDFMode,
+			Page: b.Page, Percent: b.Percent, AddedAt: b.AddedAt,
+			Cover: coverURL(b.ID),
+		})
+	}
+	writeJSON(w, map[string]any{
+		"series": map[string]any{
+			"id": series.ID, "library_id": series.LibraryID,
+			"title": series.Title, "writer": series.Writer,
+		},
+		"books": views,
+	})
+}
+
+// handleBookDetail 返回单卷信息与进度。
+func (s *Server) handleBookDetail(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "卷 ID 无效")
+		return
+	}
+	book, err := s.opts.DB.GetBook(r.Context(), id)
+	if err != nil {
+		writeError(w, libraryErrorStatus(err), err.Error())
+		return
+	}
+	page, percent := 0, 0.0
+	if p, err := s.opts.DB.GetProgress(r.Context(), id); err == nil {
+		page, percent = p.Page, p.Percent
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, bookView{
+		ID: book.ID, SeriesID: book.SeriesID, Title: book.Title, Volume: book.Volume,
+		Format: book.Format, PageCount: book.PageCount, PDFMode: book.PDFMode,
+		Page: page, Percent: percent, AddedAt: book.AddedAt,
+		Cover: coverURL(book.ID),
+	})
+}
+
+// handleBookCover 输出封面图；首次请求时抽取并缓存。
+func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil || s.opts.Covers == nil {
+		writeError(w, http.StatusServiceUnavailable, "封面服务未启用")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "卷 ID 无效")
+		return
+	}
+	book, err := s.opts.DB.GetBook(r.Context(), id)
+	if err != nil {
+		writeError(w, libraryErrorStatus(err), err.Error())
+		return
+	}
+	path, contentType, err := s.opts.Covers.Get(r.Context(), *book)
+	if err != nil {
+		if errors.Is(err, cover.ErrNoCover) {
+			writeError(w, http.StatusNotFound, "暂无封面")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	http.ServeFile(w, r, path)
+}

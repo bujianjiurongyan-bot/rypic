@@ -55,7 +55,7 @@ func (s *Store) ListContinueReading(ctx context.Context, limit int) ([]ContinueR
 		limit = 10
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT b.id, b.title, s.title, p.page, p.percent, p.updated_at
+		SELECT b.id, b.title, s.id, s.title, p.page, p.percent, p.updated_at
 		FROM progress p
 		JOIN book b ON b.id = p.book_id
 		JOIN series s ON s.id = b.series_id
@@ -72,7 +72,7 @@ func (s *Store) ListContinueReading(ctx context.Context, limit int) ([]ContinueR
 			item ContinueReading
 			at   int64
 		)
-		if err := rows.Scan(&item.BookID, &item.BookTitle, &item.SeriesTitle,
+		if err := rows.Scan(&item.BookID, &item.BookTitle, &item.SeriesID, &item.SeriesTitle,
 			&item.Page, &item.Percent, &at); err != nil {
 			return nil, fmt.Errorf("store: 读取继续阅读失败: %w", err)
 		}

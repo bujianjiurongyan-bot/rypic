@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/cover"
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
 	"gitee.com/bujianjiurongyan/rypic/internal/scanner"
 	"gitee.com/bujianjiurongyan/rypic/internal/server"
@@ -64,6 +65,10 @@ func main() {
 	authorized := library.ParseAuthorized(os.Getenv(library.EnvAuthorizedPaths))
 	log.Printf("授权目录 %d 个: %v", len(authorized), authorized)
 	libs := library.New(db, authorized)
+	covers, err := cover.New(filepath.Join(dataDir, "cache", "covers"))
+	if err != nil {
+		log.Fatalf("初始化封面缓存失败: %v", err)
+	}
 
 	srv := &http.Server{
 		Handler: server.New(version, server.Options{
@@ -72,6 +77,7 @@ func main() {
 			DB:         db,
 			Libraries:  libs,
 			Scanner:    scanner.New(db),
+			Covers:     covers,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
