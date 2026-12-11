@@ -279,9 +279,45 @@
     }
   }
 
+  function fmtBytes(n) {
+    if (!n) return "0 B";
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+    return (n / 1073741824).toFixed(2) + " GB";
+  }
+
+  async function loadCache() {
+    var size = $("cache-size");
+    if (!size) return;
+    try {
+      var res = await fetch("api/cache", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      var data = await res.json();
+      size.textContent = fmtBytes(data.bytes) + " · " + data.files + " 个文件（上限 " +
+        fmtBytes(data.limit_bytes) + "）";
+    } catch (err) {
+      $("cache-hint").textContent = "读取失败";
+    }
+  }
+
+  $("cache-clear").addEventListener("click", async function () {
+    if (!window.confirm("清空封面与页图缓存？\n\n缓存会自动重建，不影响书架和阅读进度。")) return;
+    try {
+      var res = await fetch("api/cache/clear", { method: "POST" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      await loadCache();
+      $("cache-hint").textContent = "已清理";
+      setTimeout(function () { $("cache-hint").textContent = ""; }, 1500);
+    } catch (err) {
+      $("cache-hint").textContent = "清理失败：" + err.message;
+    }
+  });
+
   var scrollBox = $("wrap");
   if (scrollBox) scrollBox.scrollTop = 0;
   load();
   loadLibraries();
   loadHidden();
+  loadCache();
 })();

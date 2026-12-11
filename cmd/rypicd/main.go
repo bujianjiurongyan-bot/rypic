@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/cache"
 	"gitee.com/bujianjiurongyan/rypic/internal/cover"
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
 	"gitee.com/bujianjiurongyan/rypic/internal/pages"
@@ -75,6 +76,15 @@ func main() {
 		log.Fatalf("初始化页缓存失败: %v", err)
 	}
 
+	// 缓存只增不减会吃满硬盘，这里按 LRU 控制在 512MB 以内。
+	cacheMgr := cache.New([]string{
+		filepath.Join(dataDir, "cache", "covers"),
+		filepath.Join(dataDir, "cache", "pages"),
+	}, cache.DefaultLimitBytes)
+	cacheCtx, stopCache := context.WithCancel(context.Background())
+	defer stopCache()
+	go cacheMgr.Run(cacheCtx)
+
 	srv := &http.Server{
 		Handler: server.New(version, server.Options{
 			DataDir:    dataDir,
@@ -84,6 +94,7 @@ func main() {
 			Scanner:    scanner.New(db),
 			Covers:     covers,
 			Pages:      pageCache,
+			Cache:      cacheMgr,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

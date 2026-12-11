@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/bujianjiurongyan/rypic/internal/cache"
 	"gitee.com/bujianjiurongyan/rypic/internal/cover"
 	"gitee.com/bujianjiurongyan/rypic/internal/library"
 	"gitee.com/bujianjiurongyan/rypic/internal/pages"
@@ -34,6 +35,7 @@ type Options struct {
 	Scanner    *scanner.Scanner
 	Covers     *cover.Cache
 	Pages      *pages.Cache
+	Cache      *cache.Manager
 }
 
 type Server struct {
@@ -64,6 +66,8 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("GET /api/series/hidden", s.handleHiddenSeries)
 	mux.HandleFunc("GET /api/series/{id}", s.handleSeriesDetail)
 	mux.HandleFunc("POST /api/series/{id}/hidden", s.handleSetSeriesHidden)
+	mux.HandleFunc("GET /api/cache", s.handleCacheStats)
+	mux.HandleFunc("POST /api/cache/clear", s.handleClearCache)
 	mux.HandleFunc("GET /api/books/{id}", s.handleBookDetail)
 	mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 	mux.HandleFunc("GET /api/books/{id}/pages/{page}", s.handlePageImage)
