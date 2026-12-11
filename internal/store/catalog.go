@@ -313,6 +313,88 @@ type BookWithProgress struct {
 	Read    bool
 }
 
+// BookRef 是库内一本书的最小标识，用于扫描后核对文件是否仍存在。
+type BookRef struct {
+	ID   int64
+	Path string
+}
+
+// ListBookRefs 返回库内全部卷的 ID 与路径。
+func (s *Store) ListBookRefs(ctx context.Context, libraryID int64) ([]BookRef, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT b.id, b.path
+		FROM book b
+		JOIN series s ON s.id = b.series_id
+		WHERE s.library_id = ?`, libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询卷路径失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []BookRef
+	for rows.Next() {
+		var r BookRef
+		if err := rows.Scan(&r.ID, &r.Path); err != nil {
+			return nil, fmt.Errorf("store: 读取卷路径失败: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DeleteBooks 批量删除卷（页索引、进度、书签随外键级联删除）。
+func (s *Store) DeleteBooks(ctx context.Context, ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	deleted := 0
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `DELETE FROM book WHERE id = ?`)
+		if err != nil {
+			return fmt.Errorf("store: 准备删除卷失败: %w", err)
+		}
+		defer func() { _ = stmt.Close() }()
+		for _, id := range ids {
+			res, err := stmt.ExecContext(ctx, id)
+			if err != nil {
+				return fmt.Errorf("store: 删除卷失败: %w", err)
+			}
+			if n, err := res.RowsAffected(); err == nil {
+				deleted += int(n)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+// DeleteEmptySeries 清理没有任何卷的系列。
+// SQLite 不支持带 DELETE 的 CTE，这里用 DELETE ... RETURNING 直接统计行数。
+func (s *Store) DeleteEmptySeries(ctx context.Context, libraryID int64) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		DELETE FROM series
+		WHERE library_id = ?
+		  AND NOT EXISTS (SELECT 1 FROM book b WHERE b.series_id = series.id)
+		RETURNING id`, libraryID)
+	if err != nil {
+		return 0, fmt.Errorf("store: 清理空系列失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	n := 0
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return n, fmt.Errorf("store: 清理空系列失败: %w", err)
+		}
+		n++
+	}
+	return n, rows.Err()
+}
+
 // ListBooksWithProgress 返回系列下的卷与各自进度，按卷号排序。
 func (s *Store) ListBooksWithProgress(ctx context.Context, seriesID int64) ([]BookWithProgress, error) {
 	rows, err := s.db.QueryContext(ctx, `

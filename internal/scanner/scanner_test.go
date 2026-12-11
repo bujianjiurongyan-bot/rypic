@@ -237,6 +237,21 @@ func TestScanTree(t *testing.T) {
 		t.Fatalf("更新数 = %d，期望 1：%+v", res3.Updated, res3)
 	}
 
+	// 删除磁盘文件后再扫：该卷应被下架。
+	if err := os.Remove(filepath.Join(root, "系列A", "02.pdf")); err != nil {
+		t.Fatalf("删除文件失败: %v", err)
+	}
+	res4, err := s.Scan(ctx, libID, Options{})
+	if err != nil {
+		t.Fatalf("下架扫描失败: %v", err)
+	}
+	if res4.Removed != 1 {
+		t.Fatalf("下架数 = %d，期望 1：%+v", res4.Removed, res4)
+	}
+	if n, _ := st.CountBooks(ctx); n != 4 {
+		t.Fatalf("下架后卷数 = %d，期望 4", n)
+	}
+
 	// 扫描任务应已落库为 done。
 	job, err := st.LatestScanJob(ctx, libID)
 	if err != nil {
@@ -247,5 +262,34 @@ func TestScanTree(t *testing.T) {
 	}
 	if lib, _ := st.GetLibrary(ctx, libID); lib.LastScanAt == nil {
 		t.Fatal("库的扫描时间未更新")
+	}
+}
+
+// TestPruneGuardWhenRootMissing 模拟存储未挂载：根目录整体不可访问时不能下架。
+func TestPruneGuardWhenRootMissing(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "comics")
+	writePDF(t, filepath.Join(root, "a.pdf"), 1)
+
+	s, st, libID := newScanner(t, root)
+	ctx := context.Background()
+	if _, err := s.Scan(ctx, libID, Options{}); err != nil {
+		t.Fatalf("首次扫描失败: %v", err)
+	}
+
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatalf("删除根目录失败: %v", err)
+	}
+	res, err := s.Scan(ctx, libID, Options{})
+	if err != nil {
+		t.Fatalf("根目录缺失时扫描应容错: %v", err)
+	}
+	if res.Removed != 0 {
+		t.Fatalf("根目录缺失时不应下架，实际下架 %d", res.Removed)
+	}
+	if n, _ := st.CountBooks(ctx); n != 1 {
+		t.Fatalf("卷被误删，剩余 %d", n)
+	}
+	if len(res.Errors) == 0 {
+		t.Fatal("应记录跳过下架的原因")
 	}
 }

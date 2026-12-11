@@ -70,6 +70,7 @@ type Result struct {
 	Added   int
 	Updated int
 	Skipped int
+	Removed int
 	Failed  int
 	Errors  []string
 }
@@ -137,6 +138,11 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 		return res, err
 	}
 
+	seen := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		seen[it.path] = struct{}{}
+	}
+
 	for i, it := range items {
 		if err := ctx.Err(); err != nil {
 			finish(store.ScanStatusCanceled, "用户取消")
@@ -159,10 +165,23 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 		}
 	}
 
+	// 下架已从磁盘消失的卷（删除文件后书架不该留着点不开的条目）。
+	if removed, perr := s.prune(ctx, lib.ID, lib.RootPath, seen); perr != nil {
+		res.Errors = append(res.Errors, perr.Error())
+	} else {
+		res.Removed = removed
+	}
+
 	status := store.ScanStatusDone
 	errMsg := ""
 	if res.Failed > 0 {
 		errMsg = fmt.Sprintf("%d 项处理失败", res.Failed)
+	}
+	if res.Removed > 0 {
+		if errMsg != "" {
+			errMsg += "；"
+		}
+		errMsg += fmt.Sprintf("下架 %d 本", res.Removed)
 	}
 	finish(status, errMsg)
 	_ = s.st.TouchLibraryScanned(context.WithoutCancel(ctx), lib.ID, time.Now())
@@ -255,6 +274,50 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 		res.Updated++
 	}
 	return parseErr
+}
+
+// prune 下架文件已不存在的卷。
+//
+// 安全前提：只有「本次没扫到」且「磁盘上确实不存在」的卷才会被删。
+// 若整库缺失比例异常（存储未挂载、权限丢失），跳过本次下架并报错，
+// 避免把数据库清空。
+func (s *Scanner) prune(ctx context.Context, libraryID int64, root string, seen map[string]struct{}) (int, error) {
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return 0, fmt.Errorf("库根目录不可访问，已跳过下架：%s", root)
+	}
+
+	refs, err := s.st.ListBookRefs(ctx, libraryID)
+	if err != nil {
+		return 0, err
+	}
+
+	var missing []int64
+	for _, ref := range refs {
+		if _, ok := seen[ref.Path]; ok {
+			continue
+		}
+		if _, statErr := os.Stat(ref.Path); statErr == nil || !os.IsNotExist(statErr) {
+			continue
+		}
+		missing = append(missing, ref.ID)
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	// 一次消失超过 30% 且数量较多时，更可能是存储没挂上，而不是用户删了书。
+	if len(missing) > 20 && len(missing)*10 > len(refs)*3 {
+		return 0, fmt.Errorf("检测到 %d/%d 本书文件缺失，疑似存储未就绪，已跳过下架", len(missing), len(refs))
+	}
+
+	deleted, err := s.st.DeleteBooks(ctx, missing)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := s.st.DeleteEmptySeries(ctx, libraryID); err != nil {
+		return deleted, err
+	}
+	return deleted, nil
 }
 
 func (s *Scanner) begin(id int64) bool {
