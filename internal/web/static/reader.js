@@ -13,7 +13,9 @@
     saveTimer: null,
     objectURL: null,
     loading: false,
-    pending: null
+    pending: null,
+    // 手动标为已读后不能再让延迟的进度保存把百分比写回去。
+    markedRead: false
   };
 
   function showTip(text) {
@@ -105,7 +107,7 @@
   }
 
   function saveProgress() {
-    if (!bookId || !state.total) return;
+    if (!bookId || !state.total || state.markedRead) return;
     var percent = state.page / state.total;
     fetch("api/books/" + bookId + "/progress", {
       method: "PUT",
@@ -365,6 +367,11 @@
       state.direction = book.direction || "rtl";
       applyDirection();
       $("slider").max = String(state.total || 1);
+      // 已经读过的卷不再给「标为已读」入口。
+      if (book.read) {
+        $("read-toggle").textContent = "已读";
+        $("read-toggle").disabled = true;
+      }
 
       if (!state.total) {
         showTip("这本书还没有解析出页数，请到设置里重新扫描。");
@@ -388,6 +395,35 @@
     e.preventDefault();
     saveProgress();
     location.href = "./";
+  });
+
+  // 手动标为已读：读完最后一页本来就会自动归档，这里给「已经读过了」一个入口。
+  $("read-toggle").addEventListener("click", async function () {
+    var btn = this;
+    if (!bookId || btn.disabled) return;
+    btn.disabled = true;
+    // 延迟的进度保存可能还在路上，先停掉，别把 100% 又写回半程。
+    if (state.saveTimer) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = null;
+    }
+    state.markedRead = true;
+    try {
+      var res = await fetch("api/books/" + bookId + "/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ read: true })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      btn.textContent = "已读";
+      showTip("已标为已读");
+      // 回书架才能看到它已经移出去（收藏的系列会留下）。
+      setTimeout(function () { location.href = "./"; }, 500);
+    } catch (err) {
+      state.markedRead = false;
+      btn.disabled = false;
+      showTip("标记失败：" + err.message);
+    }
   });
 
   $("slider").addEventListener("input", function (e) {

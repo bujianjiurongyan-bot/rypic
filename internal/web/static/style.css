@@ -782,6 +782,20 @@ dd {
   accent-color: var(--accent);
 }
 
+/* 底栏的「标为已读」：和顶栏按钮同样式，但贴在滑杆右侧。 */
+.reader-foot .navlink {
+  margin-left: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.reader-foot .navlink:disabled {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.7;
+}
+
 @media (max-width: 560px) {
   .wrap { padding: 20px 14px 36px; }
   .grid { grid-template-columns: 1fr; }
