@@ -191,8 +191,16 @@ func TestShelfLibraryFilter(t *testing.T) {
 	}
 	// 两个库里放同名系列，验证同名的库间隔离。
 	for _, lib := range []*store.Library{libA, libB} {
-		if _, err := st.UpsertSeries(ctx, lib.ID, "海贼王", "海贼王", ""); err != nil {
+		series, err := st.UpsertSeries(ctx, lib.ID, "海贼王", "海贼王", "")
+		if err != nil {
 			t.Fatalf("写入系列失败: %v", err)
+		}
+		// 书架只列有卷的系列。
+		if _, err := st.UpsertBook(ctx, store.Book{
+			SeriesID: series.ID, Path: filepath.Join(lib.RootPath, "海贼王", "01.cbz"),
+			Format: "cbz", PageCount: 10,
+		}); err != nil {
+			t.Fatalf("写入卷失败: %v", err)
 		}
 	}
 

@@ -34,8 +34,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取结构版本失败: %v", err)
 	}
-	if v != 6 {
-		t.Fatalf("结构版本 = %d，期望 6", v)
+	if v != 7 {
+		t.Fatalf("结构版本 = %d，期望 7", v)
 	}
 
 	// 表齐全性：缺表会让后续 SELECT 报 no such table。
@@ -57,8 +57,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 		t.Fatalf("二次打开失败: %v", err)
 	}
 	defer func() { _ = s2.Close() }()
-	if v, _ := s2.SchemaVersion(ctx); v != 6 {
-		t.Fatalf("二次打开结构版本 = %d，期望 6", v)
+	if v, _ := s2.SchemaVersion(ctx); v != 7 {
+		t.Fatalf("二次打开结构版本 = %d，期望 7", v)
 	}
 }
 
@@ -334,7 +334,7 @@ func TestBookmarkSettingAndScanJob(t *testing.T) {
 	}
 }
 
-// TestMigrateFromV1 模拟线上库从 v1 升级到 v2（新增 hidden 列）。
+// TestMigrateFromV1 模拟线上库从 v1 升级到当前版本。
 func TestMigrateFromV1(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	raw, err := migrationFS.ReadFile("migrations/0001_init.sql")
@@ -360,45 +360,17 @@ func TestMigrateFromV1(t *testing.T) {
 	defer func() { _ = s.Close() }()
 
 	ctx := context.Background()
-	if v, _ := s.SchemaVersion(ctx); v != 6 {
-		t.Fatalf("升级后版本 = %d，期望 6", v)
+	if v, _ := s.SchemaVersion(ctx); v != 7 {
+		t.Fatalf("升级后版本 = %d，期望 7", v)
 	}
-	// hidden 列可用即说明 ALTER 成功。
-	if err := s.HideSeries(ctx, 1, true); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("hidden 列不可用: %v", err)
-	}
-}
-
-func TestHideSeries(t *testing.T) {
-	s, ctx := newTestStore(t)
-	lib, _ := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
-	series, err := s.UpsertSeries(ctx, lib.ID, "作品", "作品", "")
-	if err != nil {
-		t.Fatalf("写入系列失败: %v", err)
-	}
-
-	if list, total, _ := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID}); total != 1 || len(list) != 1 {
-		t.Fatalf("初始书架异常: %d %d", total, len(list))
-	}
-
-	if err := s.HideSeries(ctx, series.ID, true); err != nil {
-		t.Fatalf("隐藏失败: %v", err)
-	}
-	if _, total, _ := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID}); total != 0 {
-		t.Fatalf("隐藏后书架仍有 %d 个", total)
-	}
-	if hidden, err := s.ListHiddenSeries(ctx, lib.ID); err != nil || len(hidden) != 1 {
-		t.Fatalf("隐藏列表异常: %v %d", err, len(hidden))
-	}
-
-	if err := s.HideSeries(ctx, series.ID, false); err != nil {
-		t.Fatalf("恢复失败: %v", err)
-	}
-	if _, total, _ := s.ListShelf(ctx, ShelfQuery{LibraryID: lib.ID}); total != 1 {
-		t.Fatalf("恢复后书架 %d 个", total)
-	}
-	if err := s.HideSeries(ctx, 9999, true); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("不存在的系列应返回 ErrNotFound，实际 %v", err)
+	// 收藏与隐藏两列都在后续迁移里删掉了，升级后不该还留着。
+	for _, col := range []string{"favorite", "hidden"} {
+		var n int
+		err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('series') WHERE name = ?`, col).Scan(&n)
+		if err != nil || n != 0 {
+			t.Fatalf("series.%s 应已删除: %v n=%d", col, err, n)
+		}
 	}
 }
 
@@ -411,8 +383,15 @@ func TestListShelfSearchSortPaging(t *testing.T) {
 		{"A 作品", ""},
 		{"Ｃ 作品", ""}, // 全角，用来验证归一化
 	} {
-		if _, err := s.UpsertSeries(ctx, lib.ID, item.title, naming.Normalize(item.title), item.writer); err != nil {
+		series, err := s.UpsertSeries(ctx, lib.ID, item.title, naming.Normalize(item.title), item.writer)
+		if err != nil {
 			t.Fatalf("写入系列失败: %v", err)
+		}
+		// 书架只列有卷的系列，这里补一卷。
+		if _, err := s.UpsertBook(ctx, Book{
+			SeriesID: series.ID, Path: "/vol2/comics/" + item.title + "/01", Format: "images", PageCount: 1,
+		}); err != nil {
+			t.Fatalf("写入卷失败: %v", err)
 		}
 	}
 
@@ -520,7 +499,7 @@ func TestScanFailures(t *testing.T) {
 	}
 }
 
-func TestBookReadAndArchive(t *testing.T) {
+func TestBookReadAndShelfViews(t *testing.T) {
 	s, ctx := newTestStore(t)
 	lib, err := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
 	if err != nil {
@@ -531,7 +510,7 @@ func TestBookReadAndArchive(t *testing.T) {
 		t.Fatalf("写入系列失败: %v", err)
 	}
 
-	// 标记已读 = 进度推到最后一页。多卷系列只读完一卷时仍留在书架。
+	// 标记已读 = 进度推到最后一页。多卷系列只读完一卷时仍在书架。
 	b1, err := s.UpsertBook(ctx, Book{SeriesID: series.ID, Path: "/vol2/comics/作品A/01", Format: "images", PageCount: 5})
 	if err != nil {
 		t.Fatalf("写入卷失败: %v", err)
@@ -549,7 +528,10 @@ func TestBookReadAndArchive(t *testing.T) {
 	}
 	list, total, err := s.ListShelf(ctx, ShelfQuery{})
 	if err != nil || total != 1 || len(list) != 1 || list[0].ReadBookCount != 1 {
-		t.Fatalf("只读一卷不应归档: %v total=%d %+v", err, total, list)
+		t.Fatalf("只读一卷应留在书架: %v total=%d %+v", err, total, list)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{OnlyRead: true}); err != nil || total != 0 {
+		t.Fatalf("没读完不应出现在已读: %v total=%d", err, total)
 	}
 
 	// 标记未读把进度清掉，书架上的已读数归零。
@@ -563,7 +545,7 @@ func TestBookReadAndArchive(t *testing.T) {
 		t.Fatalf("标记未读后已读数异常: %v total=%d %+v", err, total, list)
 	}
 
-	// 全部卷读完 → 系列自动归档，从书架移出并能在设置里找回。
+	// 全部卷读完 → 系列从书架移到「已读」。
 	if err := s.SetBookRead(ctx, b1.ID, true); err != nil {
 		t.Fatalf("标记已读失败: %v", err)
 	}
@@ -571,20 +553,25 @@ func TestBookReadAndArchive(t *testing.T) {
 		t.Fatalf("标记第二卷已读失败: %v", err)
 	}
 	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 0 {
-		t.Fatalf("全部读完应归档: %v total=%d", err, total)
+		t.Fatalf("全部读完应离开书架: %v total=%d", err, total)
 	}
-	hidden, err := s.ListHiddenSeries(ctx, lib.ID)
-	if err != nil || len(hidden) != 1 || hidden[0].ID != series.ID {
-		t.Fatalf("归档的系列应在已隐藏列表: %v %+v", err, hidden)
-	}
-	if err := s.HideSeries(ctx, series.ID, false); err != nil {
-		t.Fatalf("恢复系列失败: %v", err)
-	}
-	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 1 {
-		t.Fatalf("恢复后系列应回到书架: %v total=%d", err, total)
+	list, total, err = s.ListShelf(ctx, ShelfQuery{OnlyRead: true})
+	if err != nil || total != 1 || len(list) != 1 || list[0].ID != series.ID || list[0].ReadBookCount != 2 {
+		t.Fatalf("已读分类异常: %v total=%d %+v", err, total, list)
 	}
 
-	// 单卷系列标为已读即刻归档。
+	// 标为未读就回到书架——不需要任何恢复操作。
+	if err := s.SetBookRead(ctx, b2.ID, false); err != nil {
+		t.Fatalf("标记未读失败: %v", err)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 1 {
+		t.Fatalf("标为未读应回到书架: %v total=%d", err, total)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{OnlyRead: true}); err != nil || total != 0 {
+		t.Fatalf("标为未读应离开已读: %v total=%d", err, total)
+	}
+
+	// 单卷系列同样：读完进已读，未读回书架。
 	one, err := s.UpsertSeries(ctx, lib.ID, "作品C", "作品c", "")
 	if err != nil {
 		t.Fatalf("写入单卷系列失败: %v", err)
@@ -597,7 +584,18 @@ func TestBookReadAndArchive(t *testing.T) {
 		t.Fatalf("标记单卷已读失败: %v", err)
 	}
 	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 1 {
-		t.Fatalf("单卷读完应归档: %v total=%d", err, total)
+		t.Fatalf("单卷读完应离开书架: %v total=%d", err, total)
+	}
+	if list, total, err = s.ListShelf(ctx, ShelfQuery{OnlyRead: true}); err != nil || total != 1 || list[0].ID != one.ID {
+		t.Fatalf("单卷读完应在已读: %v total=%d %+v", err, total, list)
+	}
+
+	// 搜关键词同样只在自己那一侧出结果。
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{OnlyRead: true, Keyword: "作品c"}); err != nil || total != 1 {
+		t.Fatalf("已读里搜索异常: %v total=%d", err, total)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{Keyword: "作品c"}); err != nil || total != 0 {
+		t.Fatalf("书架上不应搜到已读完的系列: %v total=%d", err, total)
 	}
 
 	if err := s.SetBookRead(ctx, 99999, false); !errors.Is(err, ErrNotFound) {
@@ -613,8 +611,15 @@ func TestListShelfTitleSortPinyin(t *testing.T) {
 	}
 	titles := []string{"张三", "李四", "阿呆", "B 组", "2 卷", "10 卷"}
 	for _, title := range titles {
-		if _, err := s.UpsertSeries(ctx, lib.ID, title, naming.Normalize(title), ""); err != nil {
+		series, err := s.UpsertSeries(ctx, lib.ID, title, naming.Normalize(title), "")
+		if err != nil {
 			t.Fatalf("写入系列失败: %v", err)
+		}
+		// 书架只列有卷的系列。
+		if _, err := s.UpsertBook(ctx, Book{
+			SeriesID: series.ID, Path: "/vol2/comics/" + title + "/01", Format: "images", PageCount: 1,
+		}); err != nil {
+			t.Fatalf("写入卷失败: %v", err)
 		}
 	}
 	list, _, err := s.ListShelf(ctx, ShelfQuery{Sort: "title"})

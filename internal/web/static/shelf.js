@@ -179,13 +179,22 @@
           e.preventDefault();
           e.stopPropagation();
           var ok = await toggleBookRead(book, act, metaEl, bar);
-          if (!ok || !books.every(function (b) { return b.read; })) return;
-          // 全部卷读完时服务端已把系列归档，这里同步界面。
-          $("detail-section").hidden = true;
-          await loadShelf(false);
-          // 刷新会重写提示，读完的说明放在刷新之后，用户才看得到。
-          var count = shelf.q ? "找到 " + shelf.total + " 个" : "共 " + shelf.total + " 个系列";
-          $("shelf-hint").textContent = "《" + data.series.title + "》已读完，已从书架移出 · " + count;
+          if (!ok) return;
+          var allRead = books.every(function (b) { return b.read; });
+          if (allRead) {
+            // 全部读完就从书架挪到「已读」；在「已读」里则原地不动。
+            await loadShelf(false);
+            if (!shelf.read) {
+              $("detail-section").hidden = true;
+              $("shelf-hint").textContent = "《" + data.series.title + "》已读完，已移到「已读」";
+            }
+            return;
+          }
+          // 「已读」里标成未读，这个系列就回到书架。
+          if (shelf.read) {
+            await loadShelf(false);
+            $("shelf-hint").textContent = "《" + data.series.title + "》还有未读卷，已移回书架";
+          }
         });
         row.appendChild(act);
 
@@ -218,22 +227,30 @@
   var PAGE_SIZE = 60;
   var shelf = {
     q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0,
-    library: 0, libs: [], stale: false, reloadPending: false
+    library: 0, libs: [], read: false, stale: false, reloadPending: false
   };
 
-  // 顶部筛选条：库里有两个库以上才显示，用来按库筛选。
+  // 顶部筛选条：库（两个库以上才显示）与「已读」分类。
   function renderChips() {
     var box = $("chips");
     box.textContent = "";
-    if (shelf.libs.length < 2) {
-      box.hidden = true;
-      return;
+    if (shelf.libs.length >= 2) {
+      box.appendChild(chipButton("全部库", 0));
+      shelf.libs.forEach(function (lib) {
+        box.appendChild(chipButton(lib.name, lib.id));
+      });
     }
-    box.appendChild(chipButton("全部库", 0));
-    shelf.libs.forEach(function (lib) {
-      box.appendChild(chipButton(lib.name, lib.id));
+    var done = el("button", "chip" + (shelf.read ? " is-on" : ""), "已读");
+    done.type = "button";
+    done.addEventListener("click", function () {
+      shelf.read = !shelf.read;
+      renderChips();
+      loadShelf(false);
     });
+    box.appendChild(done);
     box.hidden = false;
+    var head = $("list-head");
+    if (head) head.textContent = shelf.read ? "已读" : "全部系列";
   }
 
   function chipButton(text, libraryID) {
@@ -280,6 +297,7 @@
       offset: String(append ? shelf.offset : 0)
     });
     if (shelf.library) params.set("library", String(shelf.library));
+    if (shelf.read) params.set("read", "1");
 
     try {
       var res = await fetch("api/shelf?" + params.toString(), { cache: "no-store" });
@@ -290,8 +308,8 @@
       if (!append) {
         shelf.offset = 0;
         shelf.stale = false;
-        // 继续阅读是跨库的，按库筛选时先不展示，免得混进别的库的内容。
-        renderContinue(shelf.library ? [] : (data.continue || []));
+        // 继续阅读是跨库的，按库筛选或看「已读」时先不展示。
+        renderContinue(shelf.library || shelf.read ? [] : (data.continue || []));
         renderSeries(items, false);
       } else {
         renderSeries(items, true);
@@ -301,9 +319,13 @@
       shelf.total = data.total || 0;
 
       if (!items.length && !append) {
-        hint.textContent = shelf.q ? "没有匹配的系列" : "书架是空的：去「设置」里扫描库目录";
+        if (shelf.q) hint.textContent = "没有匹配的系列";
+        else if (shelf.read) hint.textContent = "还没有读完的系列";
+        else hint.textContent = "书架是空的：去「设置」里扫描库目录";
       } else if (shelf.q) {
         hint.textContent = "找到 " + shelf.total + " 个";
+      } else if (shelf.read) {
+        hint.textContent = "已读完 " + shelf.total + " 个";
       } else {
         hint.textContent = "共 " + shelf.total + " 个系列";
       }

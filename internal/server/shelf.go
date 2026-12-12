@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -78,10 +77,11 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	keyword := strings.TrimSpace(r.URL.Query().Get("q"))
 	sortBy := r.URL.Query().Get("sort")
+	onlyRead := r.URL.Query().Get("read") == "1"
 
-	// 继续阅读只在首屏、无搜索时展示。
+	// 继续阅读只在首屏、无搜索、未切到「已读」时展示。
 	continueList := make([]readingView, 0, 8)
-	if offset == 0 && keyword == "" {
+	if offset == 0 && keyword == "" && !onlyRead {
 		reading, err := s.opts.DB.ListContinueReading(ctx, 8)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -101,6 +101,7 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 		LibraryID: libraryID,
 		Keyword:   keyword,
 		Sort:      sortBy,
+		OnlyRead:  onlyRead,
 		Limit:     limit,
 		Offset:    offset,
 	})
@@ -133,62 +134,6 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 		"sort":     sortBy,
 		"has_more": offset+len(views) < total,
 	})
-}
-
-// handleSetSeriesHidden 从书架移除 / 恢复到书架（不动原始文件）。
-func (s *Server) handleSetSeriesHidden(w http.ResponseWriter, r *http.Request) {
-	if s.opts.DB == nil {
-		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
-		return
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "系列 ID 无效")
-		return
-	}
-	var payload struct {
-		Hidden bool `json:"hidden"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&payload); err != nil {
-		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
-		return
-	}
-	if err := s.opts.DB.HideSeries(r.Context(), id, payload.Hidden); err != nil {
-		writeError(w, libraryErrorStatus(err), err.Error())
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// handleHiddenSeries 返回已从书架移除的系列。
-func (s *Server) handleHiddenSeries(w http.ResponseWriter, r *http.Request) {
-	if s.opts.DB == nil {
-		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
-		return
-	}
-	var libraryID int64
-	if v := r.URL.Query().Get("library"); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "库参数无效")
-			return
-		}
-		libraryID = id
-	}
-	list, err := s.opts.DB.ListHiddenSeries(r.Context(), libraryID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	views := make([]seriesView, 0, len(list))
-	for _, item := range list {
-		v := seriesView{ID: item.ID, Title: item.Title, Writer: item.Writer}
-		if item.CoverBookID != nil {
-			v.Cover = coverURL(*item.CoverBookID)
-		}
-		views = append(views, v)
-	}
-	writeJSON(w, map[string]any{"series": views})
 }
 
 // handleSeriesDetail 返回系列详情与各卷进度。

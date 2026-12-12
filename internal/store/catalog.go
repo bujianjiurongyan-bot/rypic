@@ -168,11 +168,17 @@ type ShelfQuery struct {
 	LibraryID int64
 	Keyword   string
 	Sort      string // recent（默认）/ title / added
+	OnlyRead  bool   // 只看全部卷读完的系列（书架顶部的「已读」分类）
 	Limit     int
 	Offset    int
 }
 
+// readCountExpr 是「已读卷数」的聚合口径：进度到 99% 以上的卷算读完。
+const readCountExpr = `SUM(CASE WHEN COALESCE(p.percent, 0) >= 0.99 THEN 1 ELSE 0 END)`
+
 // ListShelf 按条件分页查询书架，同时返回符合条件的总数。
+// 读完与否按卷进度实时计算：默认只列还有未读卷的系列，OnlyRead 时只列全部读完的，
+// 所以标为已读就「移出」书架、标为未读又会回到书架，都不需要额外记状态。
 func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, int, error) {
 	limit := q.Limit
 	if limit <= 0 || limit > 120 {
@@ -192,7 +198,7 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		order = "s.created_at DESC, s.id DESC"
 	}
 
-	where := "WHERE (? = 0 OR s.library_id = ?) AND s.hidden = 0"
+	where := "WHERE (? = 0 OR s.library_id = ?)"
 	args := []any{q.LibraryID, q.LibraryID}
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		// 标题按归一化结果匹配（全角转半角、小写），作者按小写匹配。
@@ -201,8 +207,22 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		args = append(args, like, like)
 	}
 
+	// 没有卷的系列两个分类都不出现，免得空记录占着书架。
+	having := "HAVING COUNT(b.id) > 0 AND " + readCountExpr + " < COUNT(b.id)"
+	if q.OnlyRead {
+		having = "HAVING COUNT(b.id) > 0 AND " + readCountExpr + " = COUNT(b.id)"
+	}
+
 	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM series s "+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM (
+			SELECT s.id FROM series s
+			LEFT JOIN book b ON b.series_id = s.id
+			LEFT JOIN progress p ON p.book_id = b.id
+			`+where+`
+			GROUP BY s.id
+			`+having+`
+		)`, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("store: 统计书架失败: %w", err)
 	}
 
@@ -214,7 +234,7 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		                 ORDER BY b2.volume, b2.id LIMIT 1)) AS cover_id,
 		       s.created_at, s.updated_at,
 		       COUNT(b.id) AS book_count,
-		       COALESCE(SUM(CASE WHEN p.percent >= 0.99 THEN 1 ELSE 0 END), 0) AS read_count,
+		       COALESCE(`+readCountExpr+`, 0) AS read_count,
 		       MAX(p.updated_at) AS last_read_at,
 		       COALESCE(l.name, '') AS library_name
 		FROM series s
@@ -223,6 +243,7 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		LEFT JOIN progress p ON p.book_id = b.id
 		`+where+`
 		GROUP BY s.id
+		`+having+`
 		ORDER BY `+order+`
 		LIMIT ? OFFSET ?`, listArgs...)
 	if err != nil {
@@ -256,69 +277,16 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 	return out, total, rows.Err()
 }
 
-// CountSeries 返回库内可见系列数，用于书架分页。
+// CountSeries 返回库内系列数。
 func (s *Store) CountSeries(ctx context.Context, libraryID int64) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM series WHERE (? = 0 OR library_id = ?) AND hidden = 0`,
+		`SELECT COUNT(*) FROM series WHERE (? = 0 OR library_id = ?)`,
 		libraryID, libraryID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("store: 统计系列失败: %w", err)
 	}
 	return n, nil
-}
-
-// HideSeries 设置系列是否从书架移除（只改记录，不碰原始文件）。
-func (s *Store) HideSeries(ctx context.Context, id int64, hidden bool) error {
-	v := 0
-	if hidden {
-		v = 1
-	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE series SET hidden = ?, updated_at = ? WHERE id = ?`, v, unix(time.Now()), id)
-	if err != nil {
-		return fmt.Errorf("store: 更新系列状态失败: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: 更新系列状态失败: %w", err)
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// ListHiddenSeries 返回已从书架移除的系列，供设置页恢复。
-func (s *Store) ListHiddenSeries(ctx context.Context, libraryID int64) ([]Series, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, library_id, title, sort_title, writer, cover_book_id, created_at, updated_at
-		FROM series
-		WHERE hidden = 1 AND (? = 0 OR library_id = ?)
-		ORDER BY updated_at DESC`, libraryID, libraryID)
-	if err != nil {
-		return nil, fmt.Errorf("store: 查询隐藏系列失败: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []Series
-	for rows.Next() {
-		var (
-			item                 Series
-			coverID              sql.NullInt64
-			createdAt, updatedAt int64
-		)
-		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer,
-			&coverID, &createdAt, &updatedAt); err != nil {
-			return nil, fmt.Errorf("store: 读取隐藏系列失败: %w", err)
-		}
-		item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)
-		if coverID.Valid {
-			item.CoverBookID = &coverID.Int64
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
 }
 
 // UpsertBook 以路径为唯一键写入或更新一卷，返回最终记录。

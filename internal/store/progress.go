@@ -27,49 +27,8 @@ func (s *Store) SaveProgress(ctx context.Context, bookID int64, page int, percen
 	if err != nil {
 		return fmt.Errorf("store: 保存进度失败: %w", err)
 	}
-	// 读到最后一页等价于读完：若这是该系列最后一卷未读完的书，就把它归档。
-	// 归档只是隐藏记录，失败也不该影响阅读进度保存。
-	if percent >= 0.99 {
-		_, _ = s.archiveSeriesIfAllRead(ctx, bookID)
-	}
+	// 读到最后一页即视为读完；「已读」分类由书架查询按进度实时判定，这里不用改系列状态。
 	return nil
-}
-
-// archiveSeriesIfAllRead 在系列的全部卷都读完后把系列从书架移出（hidden=1）。
-// 单卷系列因此会在标为已读的瞬间归档；多卷系列要等最后一卷也读完。
-// 返回是否真的归档了，方便调用方给出准确提示。
-func (s *Store) archiveSeriesIfAllRead(ctx context.Context, bookID int64) (bool, error) {
-	var seriesID int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT series_id FROM book WHERE id = ?`, bookID).Scan(&seriesID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("store: 查询卷所属系列失败: %w", err)
-	}
-	var unread int
-	err = s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM book b
-		LEFT JOIN progress p ON p.book_id = b.id
-		WHERE b.series_id = ? AND COALESCE(p.percent, 0) < 0.99`, seriesID).Scan(&unread)
-	if err != nil {
-		return false, fmt.Errorf("store: 统计未读卷失败: %w", err)
-	}
-	if unread > 0 {
-		return false, nil
-	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE series SET hidden = 1, updated_at = ? WHERE id = ? AND hidden = 0`,
-		unix(time.Now()), seriesID)
-	if err != nil {
-		return false, fmt.Errorf("store: 归档系列失败: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, nil
-	}
-	return n > 0, nil
 }
 
 // SetBookRead 把整卷标记为已读（进度置为最后一页、100%）或未读（清除进度）。

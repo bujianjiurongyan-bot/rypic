@@ -326,52 +326,6 @@
   window.addEventListener("resize", reportViewport);
   reportViewport();
 
-  async function loadHidden() {
-    var hint = $("hidden-hint");
-    var list = $("hidden-list");
-    if (!hint || !list) return;
-    try {
-      var res = await fetch("api/series/hidden", { cache: "no-store" });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      var data = await res.json();
-      var items = data.series || [];
-      list.textContent = "";
-      if (!items.length) {
-        list.appendChild(el("li", "empty", "没有被隐藏的系列。"));
-        hint.textContent = "";
-        return;
-      }
-      items.forEach(function (item) {
-        var li = el("li", "lib-item");
-        li.appendChild(el("span", "path", item.title + (item.writer ? " · " + item.writer : "")));
-        var btn = el("button", "btn", "恢复");
-        btn.type = "button";
-        btn.addEventListener("click", function () { restoreHidden(item.id, btn); });
-        li.appendChild(btn);
-        list.appendChild(li);
-      });
-      hint.textContent = "共 " + items.length + " 个";
-    } catch (err) {
-      hint.textContent = "读取失败";
-    }
-  }
-
-  async function restoreHidden(id, btn) {
-    btn.disabled = true;
-    try {
-      var res = await fetch("api/series/" + id + "/hidden", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ hidden: false })
-      });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      await loadHidden();
-    } catch (err) {
-      btn.disabled = false;
-      $("hidden-hint").textContent = "恢复失败：" + err.message;
-    }
-  }
-
   // loadFailures 汇总各库最近一次扫描中处理失败的文件（FR-25）。
   async function loadFailures() {
     var hint = $("failure-hint");
@@ -454,7 +408,6 @@
   if (scrollBox) scrollBox.scrollTop = 0;
   load();
   loadLibraries();
-  loadHidden();
   loadCache();
   loadFailures();
 })();
