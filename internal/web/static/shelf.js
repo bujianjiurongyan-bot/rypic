@@ -85,9 +85,23 @@
     });
   }
 
+  // formatLabel 把后端的格式代号转成读者能看懂的说法。
+  function formatLabel(format) {
+    switch (format) {
+      case "images":
+        return "散图";
+      case "pdf":
+        return "PDF";
+      case "zip":
+        return "压缩包";
+      default:
+        return format ? String(format).toUpperCase() : "";
+    }
+  }
+
   // volumeMeta 生成卷行副标题：格式、页数、读过或已读。
   function volumeMeta(book) {
-    var meta = book.format ? book.format.toUpperCase() : "";
+    var meta = formatLabel(book.format);
     if (book.page_count) meta += (meta ? " · " : "") + book.page_count + " 页";
     if (book.read) meta += " · 已读";
     else if (book.page) meta += " · 读到第 " + book.page + " 页";
