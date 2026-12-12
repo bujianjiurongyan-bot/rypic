@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -58,6 +59,58 @@ func TestGuardMutationsAllowsTrustedClients(t *testing.T) {
 		if blocked == c.allow {
 			t.Errorf("%s：状态码 = %d，期望%s", c.name, rec.Code, map[bool]string{true: "放行", false: "拒绝"}[c.allow])
 		}
+	}
+}
+
+func TestAdminOnlyEndpoints(t *testing.T) {
+	srv, root := newTestServer(t)
+	body := `{"path":"` + strings.ReplaceAll(root, `\`, `\\`) + `"}`
+	create := func(userID string, admin bool) int {
+		req := httptest.NewRequest(http.MethodPost, GatewayPrefix+"/api/libraries", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Trim-Userid", userID)
+		if admin {
+			req.Header.Set("X-Trim-Isadmin", "true")
+		} else {
+			req.Header.Set("X-Trim-Isadmin", "false")
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if code := create("1001", false); code != http.StatusForbidden {
+		t.Fatalf("普通用户建库状态码 = %d，期望 403", code)
+	}
+	if code := create("1000", true); code != http.StatusCreated {
+		t.Fatalf("管理员建库状态码 = %d，期望 201", code)
+	}
+
+	// 普通用户带 detail=1 也拿不到主机路径。
+	req := httptest.NewRequest(http.MethodGet, GatewayPrefix+"/api/health?detail=1", nil)
+	req.Header.Set("X-Trim-Userid", "1001")
+	req.Header.Set("X-Trim-Isadmin", "false")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	payload := map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if _, ok := payload["data_dir"]; ok {
+		t.Fatal("普通用户不应拿到数据目录")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, GatewayPrefix+"/api/health?detail=1", nil)
+	req.Header.Set("X-Trim-Userid", "1000")
+	req.Header.Set("X-Trim-Isadmin", "true")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	payload = map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if payload["data_dir"] == nil {
+		t.Fatal("管理员带 detail=1 应拿到数据目录")
 	}
 }
 

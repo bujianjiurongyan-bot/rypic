@@ -6,6 +6,9 @@
   // 写请求统一带一个自定义头：跨站表单设置不了它，后端据此拒绝伪造请求。
   var MUTATION_HEADER = { "X-Rypic-Request": "1" };
 
+  // 网关判定当前用户是否管理员；没有网关头（本机调试）按管理员处理。
+  var isAdmin = true;
+
   function setText(id, value) {
     var el = $(id);
     if (el) el.textContent = value === "" || value === undefined || value === null ? "—" : String(value);
@@ -21,6 +24,27 @@
 
   async function load() {
     var status = $("status");
+    // 先确认网关身份：管理操作只给管理员，界面据此决定是否显示按钮。
+    try {
+      var er = await fetch("api/env?detail=1", { cache: "no-store" });
+      var e = await er.json();
+      var gw = e.gateway || {};
+      isAdmin = !gw.user_id || gw.is_admin === "true";
+      setText("k-socket", isAdmin ? e.socket : "仅管理员可见");
+      setText("k-path", e.request && (e.request.original_path || e.request.path));
+      if (gw.username) {
+        setText("k-user", gw.username + (gw.user_id ? " (" + gw.user_id + ")" : ""));
+        setText("k-admin", gw.is_admin === "true" ? "是" : "否");
+        $("gateway-hint").textContent = "统一网关";
+      } else {
+        setText("k-user", "本机调试");
+        setText("k-admin", "—");
+        $("gateway-hint").textContent = "未经过网关";
+      }
+    } catch (err) {
+      $("gateway-hint").textContent = "读取失败";
+    }
+
     try {
       var res = await fetch("api/health?detail=1", { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
@@ -30,8 +54,15 @@
       status.className = "pill pill-ok";
       setText("ver", "v" + h.version);
       setText("k-version", h.version);
-      setText("k-arch", h.os + "/" + h.arch + " · " + h.go);
       setText("k-uptime", fmtUptime(h.uptime));
+      if (!isAdmin) {
+        setText("k-arch", "仅管理员可见");
+        setText("k-pid", "仅管理员可见");
+        setText("k-data", "仅管理员可见");
+        $("db-hint").textContent = "仅管理员可见";
+        return;
+      }
+      setText("k-arch", h.os + "/" + h.arch + " · " + h.go);
       setText("k-pid", h.pid);
       setText("k-data", h.data_dir);
 
@@ -50,26 +81,6 @@
     } catch (err) {
       status.textContent = "不可用";
       status.className = "pill pill-bad";
-      return;
-    }
-
-    try {
-      var er = await fetch("api/env?detail=1", { cache: "no-store" });
-      var e = await er.json();
-      setText("k-socket", e.socket);
-      setText("k-path", e.request && (e.request.original_path || e.request.path));
-      var gw = e.gateway || {};
-      if (gw.username) {
-        setText("k-user", gw.username + (gw.user_id ? " (" + gw.user_id + ")" : ""));
-        setText("k-admin", gw.is_admin === "true" ? "是" : "否");
-        $("gateway-hint").textContent = "统一网关";
-      } else {
-        setText("k-user", "本机调试");
-        setText("k-admin", "—");
-        $("gateway-hint").textContent = "未经过网关";
-      }
-    } catch (err) {
-      $("gateway-hint").textContent = "读取失败";
     }
   }
 
@@ -92,6 +103,11 @@
     authorized.forEach(function (path) {
       var li = el("li", "lib-item");
       li.appendChild(el("span", "path", path));
+      if (!isAdmin) {
+        li.appendChild(el("span", "meta", used[path] ? "已添加" : "仅管理员可设为库"));
+        listEl.appendChild(li);
+        return;
+      }
       var btn = el("button", "btn", used[path] ? "已添加" : "设为库");
       btn.type = "button";
       btn.disabled = !!used[path];
@@ -111,6 +127,12 @@
       var li = el("li", "lib-item");
       var label = el("span", "path", lib.name + " · " + lib.root_path);
       li.appendChild(label);
+
+      if (!isAdmin) {
+        li.appendChild(el("span", "meta", "仅管理员可操作"));
+        listEl.appendChild(li);
+        return;
+      }
 
       var renameBtn = el("button", "btn", "重命名");
       renameBtn.type = "button";
@@ -409,8 +431,24 @@
 
   var scrollBox = $("wrap");
   if (scrollBox) scrollBox.scrollTop = 0;
-  load();
-  loadLibraries();
-  loadCache();
-  loadFailures();
+
+  // 必须等 load() 拿到网关身份再渲染管理按钮，否则会先画出按钮再收回。
+  (async function init() {
+    await load();
+    if (!isAdmin) {
+      var clearBtn = $("cache-clear");
+      if (clearBtn) {
+        clearBtn.disabled = true;
+        clearBtn.textContent = "仅管理员可清理";
+      }
+      var nameInput = $("lib-name");
+      if (nameInput) {
+        nameInput.disabled = true;
+        nameInput.placeholder = "仅管理员可添加库";
+      }
+    }
+    await loadLibraries();
+    loadCache();
+    loadFailures();
+  })();
 })();

@@ -58,18 +58,18 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/env", s.handleEnv)
 	mux.HandleFunc("GET /api/libraries", s.handleListLibraries)
-	mux.HandleFunc("POST /api/libraries", s.handleCreateLibrary)
-	mux.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
-	mux.HandleFunc("PATCH /api/libraries/{id}", s.handleRenameLibrary)
-	mux.HandleFunc("POST /api/libraries/{id}/scan", s.handleStartScan)
-	mux.HandleFunc("POST /api/libraries/{id}/scan/cancel", s.handleCancelScan)
+	mux.HandleFunc("POST /api/libraries", requireAdmin(s.handleCreateLibrary))
+	mux.HandleFunc("DELETE /api/libraries/{id}", requireAdmin(s.handleDeleteLibrary))
+	mux.HandleFunc("PATCH /api/libraries/{id}", requireAdmin(s.handleRenameLibrary))
+	mux.HandleFunc("POST /api/libraries/{id}/scan", requireAdmin(s.handleStartScan))
+	mux.HandleFunc("POST /api/libraries/{id}/scan/cancel", requireAdmin(s.handleCancelScan))
 	mux.HandleFunc("GET /api/libraries/{id}/scan", s.handleScanStatus)
 	mux.HandleFunc("GET /api/libraries/{id}/failures", s.handleScanFailures)
 	mux.HandleFunc("GET /api/shelf", s.handleShelf)
 	mux.HandleFunc("GET /api/series/{id}", s.handleSeriesDetail)
 	mux.HandleFunc("POST /api/books/{id}/read", s.handleSetBookRead)
 	mux.HandleFunc("GET /api/cache", s.handleCacheStats)
-	mux.HandleFunc("POST /api/cache/clear", s.handleClearCache)
+	mux.HandleFunc("POST /api/cache/clear", requireAdmin(s.handleClearCache))
 	mux.HandleFunc("GET /api/books/{id}", s.handleBookDetail)
 	mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 	mux.HandleFunc("GET /api/books/{id}/pages/{page}", s.handlePageImage)
@@ -116,6 +116,27 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isAdmin 判断这次请求是不是管理员：飞牛网关会带 X-Trim-Userid 与
+// X-Trim-Isadmin；完全没有网关头说明是本机调试，按可信处理。
+func isAdmin(r *http.Request) bool {
+	if r.Header.Get("X-Trim-Userid") == "" {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Trim-Isadmin"), "true")
+}
+
+// requireAdmin 把管理类接口限制为管理员：增删改库、扫描、清缓存。
+// 书架、阅读与进度不做限制，普通用户照常看自己的书。
+func requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isAdmin(r) {
+			writeError(w, http.StatusForbidden, "仅管理员可以修改库设置")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // guardMutations 挡住来源不明的写请求，防跨站请求伪造（CSRF）。
@@ -171,8 +192,8 @@ func noCacheStatic(next http.Handler) http.Handler {
 	})
 }
 
-// handleHealth 默认只回运行状态；进程号、绝对路径、数据库体量要显式带上
-// ?detail=1 才返回，避免这些信息被随手探测到。
+// handleHealth 默认只回运行状态；进程号、绝对路径、数据库体量要管理员显式
+// 带上 ?detail=1 才返回，避免这些信息被随手探测到。
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{
 		"ok":      true,
@@ -181,7 +202,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"uptime":  int(time.Since(s.started).Seconds()),
 		"time":    time.Now().Format(time.RFC3339),
 	}
-	if r.URL.Query().Get("detail") != "1" {
+	if r.URL.Query().Get("detail") != "1" || !isAdmin(r) {
 		writeJSON(w, payload)
 		return
 	}
@@ -231,7 +252,7 @@ func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request) {
 			"original_path": headerOr(r, "X-Rypic-Original-Path", r.URL.Path),
 		},
 	}
-	if r.URL.Query().Get("detail") == "1" {
+	if r.URL.Query().Get("detail") == "1" && isAdmin(r) {
 		payload["data_dir"] = s.opts.DataDir
 		payload["socket"] = s.opts.SocketPath
 		if s.opts.Libraries != nil {
