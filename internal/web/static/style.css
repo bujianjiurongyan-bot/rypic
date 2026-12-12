@@ -390,11 +390,10 @@ dd {
   position: relative;
 }
 
-/* 收藏按钮：卡片右上角的小圆点，点它不进入系列。 */
-.star {
+/* 卡片右上角操作：收藏（★）与移出书架（✕），点它们不进入系列。 */
+.card-act {
   position: absolute;
   top: 6px;
-  right: 6px;
   width: 30px;
   height: 30px;
   display: flex;
@@ -407,7 +406,13 @@ dd {
   line-height: 1;
 }
 
+.star { right: 6px; }
+
 .star.is-on { color: var(--accent); }
+
+.remove { right: 42px; font-size: 13px; }
+
+.remove:active { color: var(--bad); }
 
 .series-card .cover { aspect-ratio: 3 / 4; width: 100%; }
 

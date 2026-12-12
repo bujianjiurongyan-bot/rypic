@@ -72,14 +72,24 @@
       card.type = "button";
       card.appendChild(coverBox(item.cover));
 
-      // 收藏是卡片上的独立小按钮，点它不影响进入系列。
-      var star = el("span", "star" + (item.favorite ? " is-on" : ""), item.favorite ? "★" : "☆");
+      // 卡片右上角两个操作：收藏与移出书架，点击都不会进入系列。
+      var remove = el("span", "card-act remove", "✕");
+      remove.setAttribute("role", "button");
+      remove.setAttribute("aria-label", "移出书架");
+      remove.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        removeFromShelf(item, card);
+      });
+      card.appendChild(remove);
+
+      var star = el("span", "card-act star" + (item.favorite ? " is-on" : ""), item.favorite ? "★" : "☆");
       star.setAttribute("role", "button");
       star.setAttribute("aria-label", item.favorite ? "取消收藏" : "收藏");
       star.addEventListener("click", function (e) {
         e.preventDefault();
         e.stopPropagation();
-        toggleFavorite(item, star);
+        toggleFavorite(item, star, card);
       });
       card.appendChild(star);
 
@@ -96,25 +106,56 @@
     });
   }
 
-  // toggleFavorite 收藏 / 取消收藏；在「只看收藏」里取消后立即从列表移除。
-  async function toggleFavorite(item, star) {
+  // paintFavorite 只负责把星星画成目标状态。
+  function paintFavorite(star, on) {
+    star.textContent = on ? "★" : "☆";
+    star.classList.toggle("is-on", on);
+    star.setAttribute("aria-label", on ? "取消收藏" : "收藏");
+  }
+
+  // toggleFavorite 先改界面再发请求：NAS 往返慢，不能让用户等进度条似的等它。
+  // 请求失败或用户连点时，用序号只接受最后一次的结果。
+  function toggleFavorite(item, star, card) {
     var next = !item.favorite;
-    star.textContent = "…";
+    item.favorite = next;
+    paintFavorite(star, next);
+    // 在「只看收藏」里取消收藏，卡片应当立刻消失。
+    if (shelf.favorite && !next) card.remove();
+
+    var seq = (item.favSeq || 0) + 1;
+    item.favSeq = seq;
+    fetch("api/series/" + item.id + "/favorite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ favorite: next })
+    }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+    }).catch(function (err) {
+      if (item.favSeq !== seq) return;
+      item.favorite = !next;
+      paintFavorite(star, !next);
+      $("shelf-hint").textContent = "收藏失败：" + err.message;
+      // 刚才从筛选结果里移掉的卡片要补回来。
+      if (shelf.favorite && !next) loadShelf(false);
+    });
+  }
+
+  // removeFromShelf 把系列从书架移除（只隐藏记录，文件不动，可在设置里恢复）。
+  async function removeFromShelf(item, card) {
     try {
-      var res = await fetch("api/series/" + item.id + "/favorite", {
+      var res = await fetch("api/series/" + item.id + "/hidden", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ favorite: next })
+        body: JSON.stringify({ hidden: true })
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
-      item.favorite = next;
-      star.textContent = next ? "★" : "☆";
-      star.classList.toggle("is-on", next);
-      star.setAttribute("aria-label", next ? "取消收藏" : "收藏");
-      if (shelf.favorite && !next) loadShelf(false);
+      card.remove();
+      shelf.total = Math.max(0, shelf.total - 1);
+      shelf.offset = Math.max(0, shelf.offset - 1);
+      var count = shelf.q ? "找到 " + shelf.total + " 个" : "共 " + shelf.total + " 个系列";
+      $("shelf-hint").textContent = "已移出《" + item.title + "》 · " + count;
     } catch (err) {
-      star.textContent = item.favorite ? "★" : "☆";
-      $("shelf-hint").textContent = "收藏失败：" + err.message;
+      $("shelf-hint").textContent = "移除失败：" + err.message;
     }
   }
 
@@ -127,10 +168,25 @@
     return meta;
   }
 
-  // toggleBookRead 标记整卷已读 / 未读，并就地更新这一行的显示。
+  // toggleBookRead 先改这一行的显示，再后台保存；失败时回滚。
   async function toggleBookRead(book, act, metaEl, bar) {
     var next = !book.read;
-    act.textContent = "…";
+    var prev = { read: book.read, page: book.page, percent: book.percent };
+
+    var paint = function () {
+      act.textContent = book.read ? "标为未读" : "标为已读";
+      act.classList.toggle("is-read", book.read);
+      metaEl.textContent = volumeMeta(book);
+      if (bar) bar.firstChild.style.width = Math.round(book.percent * 100) + "%";
+    };
+
+    book.read = next;
+    book.page = next ? book.page_count : 0;
+    book.percent = next ? 1 : 0;
+    paint();
+    // 书架上的「已读 N」统计跟着变，回到书架时刷新一次。
+    shelf.stale = true;
+
     try {
       var res = await fetch("api/books/" + book.id + "/read", {
         method: "POST",
@@ -138,17 +194,11 @@
         body: JSON.stringify({ read: next })
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
-      book.read = next;
-      book.page = next ? book.page_count : 0;
-      book.percent = next ? 1 : 0;
-      act.textContent = next ? "标为未读" : "标为已读";
-      act.classList.toggle("is-read", next);
-      metaEl.textContent = volumeMeta(book);
-      if (bar) bar.firstChild.style.width = Math.round(book.percent * 100) + "%";
-      // 书架上的「已读 N」统计跟着变，回到书架时刷新一次。
-      shelf.stale = true;
     } catch (err) {
-      act.textContent = book.read ? "标为未读" : "标为已读";
+      book.read = prev.read;
+      book.page = prev.page;
+      book.percent = prev.percent;
+      paint();
       $("shelf-hint").textContent = "标记失败：" + err.message;
     }
   }
