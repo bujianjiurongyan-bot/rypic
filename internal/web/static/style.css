@@ -574,6 +574,14 @@ dd {
   -webkit-user-drag: none;
 }
 
+.reader-stage canvas.page {
+  background: #fff;
+}
+
+.reader-stage .page[hidden] {
+  display: none;
+}
+
 .reader-stage.busy::after {
   content: "载入中…";
   position: absolute;
