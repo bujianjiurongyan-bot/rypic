@@ -161,6 +161,26 @@ func TestFavoriteAndReadAPI(t *testing.T) {
 		t.Fatalf("已读状态不对: %+v", view)
 	}
 
+	// 单卷系列读完就归档：书架不再有它，设置页的已隐藏列表里能查到。
+	rec = do(t, srv, http.MethodGet, "/api/shelf", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &shelf); err != nil || shelf.Total != 0 {
+		t.Fatalf("读完应从书架移出: %v %+v", err, shelf)
+	}
+	var hidden struct {
+		Series []seriesView `json:"series"`
+	}
+	rec = do(t, srv, http.MethodGet, "/api/series/hidden", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &hidden); err != nil || len(hidden.Series) != 1 {
+		t.Fatalf("已隐藏列表异常: %v %+v", err, hidden.Series)
+	}
+	// 恢复后重新出现在书架。
+	if rec := do(t, srv, http.MethodPost, "/api/series/"+itoa(book.SeriesID)+"/hidden", `{"hidden":false}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("恢复系列状态码 = %d，期望 204", rec.Code)
+	}
+	if rec = do(t, srv, http.MethodGet, "/api/shelf", ""); json.Unmarshal(rec.Body.Bytes(), &shelf) != nil || shelf.Total != 1 {
+		t.Fatalf("恢复后应回到书架: %+v", shelf)
+	}
+
 	// 标记未读：进度被清掉。
 	if rec := do(t, srv, http.MethodPost, readPath, `{"read":false}`); rec.Code != http.StatusNoContent {
 		t.Fatalf("标记未读状态码 = %d，期望 204", rec.Code)

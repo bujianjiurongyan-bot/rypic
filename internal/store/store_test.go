@@ -556,28 +556,94 @@ func TestSeriesFavoriteAndBookRead(t *testing.T) {
 		t.Fatalf("收藏不存在的系列应返回 ErrNotFound，实际 %v", err)
 	}
 
-	// 标记已读 = 进度推到最后一页，书架上的已读卷数随之变化。
-	book, err := s.UpsertBook(ctx, Book{SeriesID: series.ID, Path: "/vol2/comics/作品A/01", Format: "images", PageCount: 5})
+	// 标记已读 = 进度推到最后一页。多卷系列只读完一卷时仍留在书架。
+	b1, err := s.UpsertBook(ctx, Book{SeriesID: series.ID, Path: "/vol2/comics/作品A/01", Format: "images", PageCount: 5})
 	if err != nil {
 		t.Fatalf("写入卷失败: %v", err)
 	}
-	if err := s.SetBookRead(ctx, book.ID, true); err != nil {
+	b2, err := s.UpsertBook(ctx, Book{SeriesID: series.ID, Path: "/vol2/comics/作品A/02", Format: "images", PageCount: 3})
+	if err != nil {
+		t.Fatalf("写入第二卷失败: %v", err)
+	}
+	if err := s.SetBookRead(ctx, b1.ID, true); err != nil {
 		t.Fatalf("标记已读失败: %v", err)
 	}
-	p, err := s.GetProgress(ctx, book.ID)
+	p, err := s.GetProgress(ctx, b1.ID)
 	if err != nil || p.Page != 5 || p.Percent != 1 {
 		t.Fatalf("已读进度不对: %v %+v", err, p)
 	}
-	list, _, err = s.ListShelf(ctx, ShelfQuery{})
-	if err != nil || len(list) != 1 || list[0].ReadBookCount != 1 {
-		t.Fatalf("已读计数异常: %v %+v", err, list)
+	list, total, err = s.ListShelf(ctx, ShelfQuery{})
+	if err != nil || total != 1 || len(list) != 1 || list[0].ReadBookCount != 1 {
+		t.Fatalf("只读一卷不应归档: %v total=%d %+v", err, total, list)
 	}
-	if err := s.SetBookRead(ctx, book.ID, false); err != nil {
+
+	// 标记未读把进度清掉，书架上的已读数归零。
+	if err := s.SetBookRead(ctx, b1.ID, false); err != nil {
 		t.Fatalf("标记未读失败: %v", err)
 	}
-	if _, err := s.GetProgress(ctx, book.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetProgress(ctx, b1.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("标记未读后应无进度，实际 %v", err)
 	}
+	if list, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 1 || list[0].ReadBookCount != 0 {
+		t.Fatalf("标记未读后已读数异常: %v total=%d %+v", err, total, list)
+	}
+
+	// 全部卷读完 → 系列自动归档，从书架移出并能在设置里找回。
+	if err := s.SetBookRead(ctx, b1.ID, true); err != nil {
+		t.Fatalf("标记已读失败: %v", err)
+	}
+	if err := s.SetBookRead(ctx, b2.ID, true); err != nil {
+		t.Fatalf("标记第二卷已读失败: %v", err)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 0 {
+		t.Fatalf("全部读完应归档: %v total=%d", err, total)
+	}
+	hidden, err := s.ListHiddenSeries(ctx, lib.ID)
+	if err != nil || len(hidden) != 1 || hidden[0].ID != series.ID {
+		t.Fatalf("归档的系列应在已隐藏列表: %v %+v", err, hidden)
+	}
+	if err := s.HideSeries(ctx, series.ID, false); err != nil {
+		t.Fatalf("恢复系列失败: %v", err)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 1 {
+		t.Fatalf("恢复后系列应回到书架: %v total=%d", err, total)
+	}
+
+	// 收藏过的系列读完不归档：收藏就是留着。
+	fav, err := s.UpsertSeries(ctx, lib.ID, "作品B", "作品b", "")
+	if err != nil {
+		t.Fatalf("写入收藏系列失败: %v", err)
+	}
+	if err := s.SetSeriesFavorite(ctx, fav.ID, true); err != nil {
+		t.Fatalf("收藏失败: %v", err)
+	}
+	favBook, err := s.UpsertBook(ctx, Book{SeriesID: fav.ID, Path: "/vol2/comics/作品B/01", Format: "images", PageCount: 2})
+	if err != nil {
+		t.Fatalf("写入收藏系列的卷失败: %v", err)
+	}
+	if err := s.SetBookRead(ctx, favBook.ID, true); err != nil {
+		t.Fatalf("标记收藏系列已读失败: %v", err)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 2 {
+		t.Fatalf("收藏系列读完应留在书架: %v total=%d", err, total)
+	}
+
+	// 单卷系列（未收藏）标为已读即刻归档。
+	one, err := s.UpsertSeries(ctx, lib.ID, "作品C", "作品c", "")
+	if err != nil {
+		t.Fatalf("写入单卷系列失败: %v", err)
+	}
+	oneBook, err := s.UpsertBook(ctx, Book{SeriesID: one.ID, Path: "/vol2/comics/作品C/01", Format: "images", PageCount: 4})
+	if err != nil {
+		t.Fatalf("写入单卷失败: %v", err)
+	}
+	if err := s.SetBookRead(ctx, oneBook.ID, true); err != nil {
+		t.Fatalf("标记单卷已读失败: %v", err)
+	}
+	if _, total, err = s.ListShelf(ctx, ShelfQuery{}); err != nil || total != 2 {
+		t.Fatalf("单卷读完应归档: %v total=%d", err, total)
+	}
+
 	if err := s.SetBookRead(ctx, 99999, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("标记不存在的卷应返回 ErrNotFound，实际 %v", err)
 	}

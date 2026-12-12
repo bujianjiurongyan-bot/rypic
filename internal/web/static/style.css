@@ -410,10 +410,6 @@ dd {
 
 .star.is-on { color: var(--accent); }
 
-.remove { right: 42px; font-size: 13px; }
-
-.remove:active { color: var(--bad); }
-
 .series-card .cover { aspect-ratio: 3 / 4; width: 100%; }
 
 .series-title {

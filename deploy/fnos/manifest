@@ -1,5 +1,5 @@
 appname               = rypic
-version               = 0.19.1
+version               = 0.19.2
 display_name          = 容颜漫库
 desc                  = 本地漫画库：扫描你自己的漫画目录，阅读 PDF、CBZ、散图等格式。<br/>书架、阅读进度、从右到左翻页，所有数据都留在本机。
 platform              = x86

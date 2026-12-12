@@ -72,17 +72,7 @@
       card.type = "button";
       card.appendChild(coverBox(item.cover));
 
-      // 卡片右上角两个操作：收藏与移出书架，点击都不会进入系列。
-      var remove = el("span", "card-act remove", "✕");
-      remove.setAttribute("role", "button");
-      remove.setAttribute("aria-label", "移出书架");
-      remove.addEventListener("click", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        removeFromShelf(item, card);
-      });
-      card.appendChild(remove);
-
+      // 卡片右上角只保留收藏；移出书架统一由「已读」触发（读完自动归档）。
       var star = el("span", "card-act star" + (item.favorite ? " is-on" : ""), item.favorite ? "★" : "☆");
       star.setAttribute("role", "button");
       star.setAttribute("aria-label", item.favorite ? "取消收藏" : "收藏");
@@ -115,6 +105,7 @@
 
   // toggleFavorite 先改界面再发请求：NAS 往返慢，不能让用户等进度条似的等它。
   // 请求失败或用户连点时，用序号只接受最后一次的结果。
+  // 未完成的写入放进 favWrite，切换筛选时先等它们落地，避免查不到刚收藏的系列。
   function toggleFavorite(item, star, card) {
     var next = !item.favorite;
     item.favorite = next;
@@ -124,7 +115,7 @@
 
     var seq = (item.favSeq || 0) + 1;
     item.favSeq = seq;
-    fetch("api/series/" + item.id + "/favorite", {
+    var p = fetch("api/series/" + item.id + "/favorite", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ favorite: next })
@@ -137,26 +128,11 @@
       $("shelf-hint").textContent = "收藏失败：" + err.message;
       // 刚才从筛选结果里移掉的卡片要补回来。
       if (shelf.favorite && !next) loadShelf(false);
+    }).finally(function () {
+      var i = favWrite.indexOf(p);
+      if (i >= 0) favWrite.splice(i, 1);
     });
-  }
-
-  // removeFromShelf 把系列从书架移除（只隐藏记录，文件不动，可在设置里恢复）。
-  async function removeFromShelf(item, card) {
-    try {
-      var res = await fetch("api/series/" + item.id + "/hidden", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ hidden: true })
-      });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      card.remove();
-      shelf.total = Math.max(0, shelf.total - 1);
-      shelf.offset = Math.max(0, shelf.offset - 1);
-      var count = shelf.q ? "找到 " + shelf.total + " 个" : "共 " + shelf.total + " 个系列";
-      $("shelf-hint").textContent = "已移出《" + item.title + "》 · " + count;
-    } catch (err) {
-      $("shelf-hint").textContent = "移除失败：" + err.message;
-    }
+    favWrite.push(p);
   }
 
   // volumeMeta 生成卷行副标题：格式、页数、读过或已读。
@@ -194,12 +170,14 @@
         body: JSON.stringify({ read: next })
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
+      return true;
     } catch (err) {
       book.read = prev.read;
       book.page = prev.page;
       book.percent = prev.percent;
       paint();
       $("shelf-hint").textContent = "标记失败：" + err.message;
+      return false;
     }
   }
 
@@ -247,10 +225,21 @@
         // 已读标记也是行内的独立按钮，点了不会进阅读器。
         var act = el("span", "volume-action" + (book.read ? " is-read" : ""), book.read ? "标为未读" : "标为已读");
         act.setAttribute("role", "button");
-        act.addEventListener("click", function (e) {
+        act.addEventListener("click", async function (e) {
           e.preventDefault();
           e.stopPropagation();
-          toggleBookRead(book, act, metaEl, bar);
+          var ok = await toggleBookRead(book, act, metaEl, bar);
+          if (!ok || !books.every(function (b) { return b.read; })) return;
+          // 全部卷读完时服务端会把系列归档（收藏的除外），这里同步界面。
+          if (data.series.favorite) {
+            $("shelf-hint").textContent = "《" + data.series.title + "》已读完，收藏的系列会留在书架";
+            return;
+          }
+          $("detail-section").hidden = true;
+          await loadShelf(false);
+          // 刷新会重写提示，读完的说明放在刷新之后，用户才看得到。
+          var count = shelf.q ? "找到 " + shelf.total + " 个" : "共 " + shelf.total + " 个系列";
+          $("shelf-hint").textContent = "《" + data.series.title + "》已读完，已从书架移出 · " + count;
         });
         row.appendChild(act);
 
@@ -281,9 +270,10 @@
   });
 
   var PAGE_SIZE = 60;
+  var favWrite = [];
   var shelf = {
     q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0,
-    library: 0, libs: [], favorite: false, stale: false
+    library: 0, libs: [], favorite: false, stale: false, reloadPending: false
   };
 
   // 顶部筛选条：库筛选（两个库以上才显示）与收藏筛选。
@@ -335,7 +325,11 @@
   }
 
   async function loadShelf(append) {
-    if (shelf.loading) return;
+    // 正在加载时再点筛选（比如刚点完收藏马上切到「收藏」）不能丢，记下来重新查。
+    if (shelf.loading) {
+      shelf.reloadPending = true;
+      return;
+    }
     shelf.loading = true;
     var hint = $("shelf-hint");
     var more = $("more");
@@ -351,6 +345,9 @@
     if (shelf.favorite) params.set("favorite", "1");
 
     try {
+      // 收藏是「先改界面、后台保存」，查询前必须等写入落地，
+      // 否则刚收藏的系列在「收藏」筛选里会查不到。
+      if (favWrite.length) await Promise.all(favWrite);
       var res = await fetch("api/shelf?" + params.toString(), { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       var data = await res.json();
@@ -386,6 +383,10 @@
       hint.textContent = "读取失败：" + err.message;
     } finally {
       shelf.loading = false;
+      if (shelf.reloadPending) {
+        shelf.reloadPending = false;
+        loadShelf(false);
+      }
     }
   }
 
@@ -405,26 +406,7 @@
     loadShelf(false);
   });
 
-  // 从书架移除：只隐藏记录，绝不改动原始文件。
-  $("detail-hide").addEventListener("click", async function () {
-    if (!shelf.detailId) return;
-    if (!window.confirm("从书架移除这个系列？\n\n原始文件不会被删除，之后可在「设置 → 已隐藏的系列」里恢复。")) return;
-    try {
-      var res = await fetch("api/series/" + shelf.detailId + "/hidden", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ hidden: true })
-      });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      $("detail-section").hidden = true;
-      var wrap = $("wrap");
-      if (wrap) wrap.scrollTo({ top: 0, behavior: "smooth" });
-      loadShelf(false);
-    } catch (err) {
-      $("shelf-hint").textContent = "移除失败：" + err.message;
-    }
-  });
-
+  // 加载更多：翻页追加，不重置当前筛选。
   $("more").addEventListener("click", function () {
     loadShelf(true);
   });
