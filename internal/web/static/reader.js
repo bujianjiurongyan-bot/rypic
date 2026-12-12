@@ -11,14 +11,8 @@
     saveTimer: null,
     objectURL: null,
     loading: false,
-    pending: null,
-    book: null,
-    // render: "image" 走服务端整页直出；"pdf" 走 pdf.js 前端渲染。
-    render: "image",
-    fallbackTried: false
+    pending: null
   };
-
-  var pdf = { doc: null, opening: null, task: null };
 
   function showTip(text) {
     var tip = $("tip");
@@ -47,116 +41,7 @@
     $("stage").classList.toggle("busy", busy);
   }
 
-  function loadScript(src) {
-    return new Promise(function (resolve, reject) {
-      var s = document.createElement("script");
-      s.src = src;
-      s.async = true;
-      s.onload = resolve;
-      s.onerror = function () { reject(new Error("脚本加载失败：" + src)); };
-      document.head.appendChild(s);
-    });
-  }
-
-  function assetURL(path) {
-    return new URL(path, location.href).href;
-  }
-
-  // usePDF 打开 pdf.js 文档（首次调用时才加载脚本），并切到前端渲染。
-  function usePDF() {
-    if (pdf.doc) return Promise.resolve(pdf.doc);
-    if (pdf.opening) return pdf.opening;
-    pdf.opening = (async function () {
-      if (!window.pdfjsLib) {
-        await loadScript(assetURL("vendor/pdfjs/pdf.min.js"));
-      }
-      if (!window.pdfjsLib) throw new Error("pdf.js 未能加载");
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-        assetURL("vendor/pdfjs/pdf.worker.min.js");
-      var doc = await window.pdfjsLib.getDocument({
-        url: assetURL("api/books/" + bookId + "/pdf"),
-        cMapUrl: assetURL("vendor/pdfjs/cmaps/"),
-        cMapPacked: true,
-        standardFontDataUrl: assetURL("vendor/pdfjs/standard_fonts/")
-      }).promise;
-
-      pdf.doc = doc;
-      state.render = "pdf";
-      state.total = doc.numPages;
-      $("slider").max = String(state.total || 1);
-      $("page-label").textContent = label();
-      $("page").hidden = true;
-      $("page-canvas").hidden = false;
-      return doc;
-    })().catch(function (err) {
-      pdf.opening = null;
-      throw err;
-    });
-    return pdf.opening;
-  }
-
-  // fitScale 计算「适应舞台」的显示比例，并给出画布像素比例。
-  function fitScale(pageObj) {
-    var stage = $("stage");
-    var base = pageObj.getViewport({ scale: 1 });
-    var availW = Math.max(1, stage.clientWidth);
-    var availH = Math.max(1, stage.clientHeight);
-    var css = Math.min(availW / base.width, availH / base.height);
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    var pixel = css * dpr;
-    // 限制单页画布总像素，老 WebView 上过大的画布会直接渲染失败。
-    var total = base.width * base.height * pixel * pixel;
-    var limit = 6e6;
-    if (total > limit) pixel *= Math.sqrt(limit / total);
-    return { css: css, pixel: pixel, base: base };
-  }
-
-  async function renderPDFPage(page) {
-    var doc = await usePDF();
-    if (page > doc.numPages) throw new Error("第 " + page + " 页超出总页数");
-    var pageObj = await doc.getPage(page);
-    var fit = fitScale(pageObj);
-    var viewport = pageObj.getViewport({ scale: fit.pixel });
-
-    var canvas = $("page-canvas");
-    canvas.width = Math.max(1, Math.floor(viewport.width));
-    canvas.height = Math.max(1, Math.floor(viewport.height));
-    canvas.style.width = Math.floor(fit.base.width * fit.css) + "px";
-    canvas.style.height = Math.floor(fit.base.height * fit.css) + "px";
-
-    await pageObj.render({
-      canvasContext: canvas.getContext("2d"),
-      viewport: viewport
-    }).promise;
-  }
-
-  // showImagePage 取服务端直出的整页图像。
-  async function showImagePage(page) {
-    var res = await fetch(pageURL(page));
-    if (!res.ok) {
-      var msg = "第 " + page + " 页暂时无法显示";
-      try {
-        var payload = await res.json();
-        if (payload && payload.error) msg = payload.error;
-      } catch (e) { /* 非 JSON 时用默认文案 */ }
-      throw new Error(msg);
-    }
-    var blob = await res.blob();
-    if (state.objectURL) URL.revokeObjectURL(state.objectURL);
-    state.objectURL = URL.createObjectURL(blob);
-
-    var img = $("page");
-    img.hidden = false;
-    $("page-canvas").hidden = true;
-    img.src = state.objectURL;
-    img.alt = "第 " + page + " 页";
-  }
-
-  function renderPage(page) {
-    return state.render === "pdf" ? renderPDFPage(page) : showImagePage(page);
-  }
-
-  // showPage 先准备好内容再显示：失败时能拿到具体原因。
+  // showPage 先取字节再显示：失败时能读到服务端给的具体原因。
   // 加载期间再次点击不丢弃，记下来在完成后立刻跟随。
   async function showPage(page) {
     if (state.loading) {
@@ -166,16 +51,22 @@
     state.loading = true;
     setBusy(true);
     try {
-      try {
-        await renderPage(page);
-      } catch (err) {
-        // PDF 有两种渲染方式：直出失败（文字版/拼版页）或 pdf.js 不可用时互换一次。
-        var isPDF = state.book && state.book.format === "pdf";
-        if (!isPDF || state.fallbackTried) throw err;
-        state.fallbackTried = true;
-        state.render = state.render === "pdf" ? "image" : "pdf";
-        await renderPage(page);
+      var res = await fetch(pageURL(page));
+      if (!res.ok) {
+        var msg = "第 " + page + " 页暂时无法显示";
+        try {
+          var payload = await res.json();
+          if (payload && payload.error) msg = payload.error;
+        } catch (e) { /* 非 JSON 时用默认文案 */ }
+        throw new Error(msg);
       }
+      var blob = await res.blob();
+      if (state.objectURL) URL.revokeObjectURL(state.objectURL);
+      state.objectURL = URL.createObjectURL(blob);
+
+      var img = $("page");
+      img.src = state.objectURL;
+      img.alt = "第 " + page + " 页";
       hideTip();
       // 翻页后回到原始比例，避免下一页还停在放大状态。
       resetZoom(false);
@@ -183,9 +74,6 @@
       state.page = page;
       $("page-label").textContent = label();
       $("slider").value = String(page);
-      if (state.total && $("slider").max !== String(state.total)) {
-        $("slider").max = String(state.total);
-      }
       scheduleSave();
     } catch (err) {
       showTip(err.message);
@@ -233,7 +121,6 @@
       var res = await fetch("api/books/" + bookId, { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       var book = await res.json();
-      state.book = book;
 
       document.title = (book.title || "阅读") + " · 容颜漫库";
       $("title").textContent = book.volume ? book.volume + " · " + book.title : book.title;
@@ -246,11 +133,7 @@
         showTip("这本书还没有解析出页数，请到设置里重新扫描。");
         return;
       }
-      // 扫描时已判定为文字/矢量版，直接交给 pdf.js；图像型仍走服务端直出。
-      // 判定不准时 showPage 会自动互换一次渲染方式。
-      if (book.pdf_mode === "vector") {
-        state.render = "pdf";
-      }
+      // 不再按 pdf_mode 提前拦截：先试着抽页，失败再显示原因。
       showPage(book.page > 0 ? book.page : 1);
     } catch (err) {
       showTip("读取失败：" + err.message);

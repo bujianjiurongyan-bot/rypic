@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/pages"
 )
@@ -70,48 +67,6 @@ func (s *Server) handlePageImage(w http.ResponseWriter, r *http.Request) {
 	// 页图内容不可变（源文件变化会被扫描识别），可以放心长缓存。
 	w.Header().Set("Cache-Control", "private, max-age=604800")
 	http.ServeFile(w, r, path)
-}
-
-// handleBookPDF 以 Range 方式输出原始 PDF，供前端 pdf.js 渲染文字/矢量版。
-// 图像型 PDF 不走这里，直接由 handlePageImage 出整页原图。
-func (s *Server) handleBookPDF(w http.ResponseWriter, r *http.Request) {
-	if s.opts.DB == nil {
-		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
-		return
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "卷 ID 无效")
-		return
-	}
-	book, err := s.opts.DB.GetBook(r.Context(), id)
-	if err != nil {
-		writeError(w, libraryErrorStatus(err), err.Error())
-		return
-	}
-	if !strings.EqualFold(book.Format, "pdf") {
-		writeError(w, http.StatusNotFound, "该卷不是 PDF")
-		return
-	}
-
-	f, err := os.Open(book.Path)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "源文件不存在或无法读取")
-		return
-	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "读取文件信息失败")
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/pdf")
-	// 源文件变化会被扫描识别并更新记录，可以放心长缓存。
-	w.Header().Set("Cache-Control", "private, max-age=604800")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// ServeContent 负责 Range、If-Modified-Since 与 206 分段响应。
-	http.ServeContent(w, r, filepath.Base(book.Path), st.ModTime(), f)
 }
 
 // handleSaveProgress 保存阅读进度。

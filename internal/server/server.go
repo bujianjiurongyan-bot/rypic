@@ -72,7 +72,6 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("GET /api/books/{id}", s.handleBookDetail)
 	mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 	mux.HandleFunc("GET /api/books/{id}/pages/{page}", s.handlePageImage)
-	mux.HandleFunc("GET /api/books/{id}/pdf", s.handleBookPDF)
 	mux.HandleFunc("PUT /api/books/{id}/progress", s.handleSaveProgress)
 	mux.HandleFunc("PUT /api/books/{id}/direction", s.handleSetDirection)
 	mux.Handle("/", noCacheHTML(fileServer))
