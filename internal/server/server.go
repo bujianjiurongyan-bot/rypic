@@ -63,6 +63,7 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("POST /api/libraries/{id}/scan", s.handleStartScan)
 	mux.HandleFunc("POST /api/libraries/{id}/scan/cancel", s.handleCancelScan)
 	mux.HandleFunc("GET /api/libraries/{id}/scan", s.handleScanStatus)
+	mux.HandleFunc("GET /api/libraries/{id}/failures", s.handleScanFailures)
 	mux.HandleFunc("GET /api/shelf", s.handleShelf)
 	mux.HandleFunc("GET /api/series/hidden", s.handleHiddenSeries)
 	mux.HandleFunc("GET /api/series/{id}", s.handleSeriesDetail)

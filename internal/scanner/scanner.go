@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/archive"
+	"gitee.com/bujianjiurongyan/rypic/internal/comicinfo"
 	"gitee.com/bujianjiurongyan/rypic/internal/naming"
 	"gitee.com/bujianjiurongyan/rypic/internal/pdf"
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
@@ -138,9 +139,13 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 
 	items, walkErrs := collect(lib.RootPath)
 	res.Total = len(items)
+	failures := make([]store.ScanFailure, 0, 8)
 	for _, e := range walkErrs {
 		res.Failed++
-		res.Errors = append(res.Errors, e)
+		if len(res.Errors) < 50 {
+			res.Errors = append(res.Errors, e)
+		}
+		failures = addFailure(failures, e)
 	}
 	job.Total = res.Total
 	job.Status = store.ScanStatusRunning
@@ -163,6 +168,7 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 			if len(res.Errors) < 50 {
 				res.Errors = append(res.Errors, it.path+": "+err.Error())
 			}
+			failures = addFailure(failures, it.path+": "+err.Error())
 		}
 		// 每 20 项刷一次进度，减少 SQLite 写入。
 		if (i+1)%20 == 0 || i+1 == len(items) {
@@ -182,6 +188,11 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 		res.Removed = removed
 	}
 
+	// 元数据改名会把卷移到别的系列，留下空系列（书架会显示 0 卷），顺手清掉。
+	if _, err := s.st.DeleteEmptySeries(ctx, lib.ID); err != nil {
+		res.Errors = append(res.Errors, err.Error())
+	}
+
 	status := store.ScanStatusDone
 	errMsg := ""
 	if res.Failed > 0 {
@@ -193,27 +204,20 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 		}
 		errMsg += fmt.Sprintf("下架 %d 本", res.Removed)
 	}
+	// 失败清单每次扫描整批替换；取消的扫描在更早处返回，不会清空上一轮结果。
+	if ferr := s.st.ReplaceScanFailures(ctx, lib.ID, failures); ferr != nil {
+		res.Errors = append(res.Errors, ferr.Error())
+	}
 	finish(status, errMsg)
 	_ = s.st.TouchLibraryScanned(context.WithoutCancel(ctx), lib.ID, time.Now())
 	return res, nil
 }
 
-// process 处理单项：归组、写系列与卷。
+// process 处理单项：判断变化、读元数据、归组、写系列与卷。
+//
+// 先做「是否有变化」判断：读取 ComicInfo.xml 要打开压缩包，
+// 已入库且未变化的卷不该每轮都付这个成本。
 func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it item, res *Result) error {
-	seriesTitle, writer := it.info.Title, it.info.Author
-	if it.seriesDir != "" {
-		si := naming.Parse(it.seriesDir)
-		seriesTitle, writer = si.Title, si.Author
-	}
-	if seriesTitle == "" {
-		seriesTitle = filepath.Base(it.path)
-	}
-
-	series, err := s.st.UpsertSeries(ctx, libraryID, seriesTitle, naming.Normalize(seriesTitle), writer)
-	if err != nil {
-		return err
-	}
-
 	existing, err := s.st.GetBookByPath(ctx, it.path)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -240,6 +244,40 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 		return nil
 	}
 
+	// ComicInfo.xml 只在真正要处理这一卷时读取；没有这个文件属正常情况。
+	comic, comicErr := comicinfo.Load(it.path, it.format)
+	if errors.Is(comicErr, comicinfo.ErrNotFound) {
+		comicErr = nil
+	}
+	if comicErr != nil {
+		comic = comicinfo.Info{}
+	}
+	// PDF 旁边那份 ComicInfo.xml 是同目录多卷共享的，卷号/标题不能套到每一本上。
+	if isPDF {
+		comic.Volume, comic.Number, comic.Title = "", "", ""
+	}
+
+	seriesTitle, writer := it.info.Title, it.info.Author
+	if it.seriesDir != "" {
+		si := naming.Parse(it.seriesDir)
+		seriesTitle, writer = si.Title, si.Author
+	}
+	// 内嵌元数据比文件名/目录名可靠，优先采用。
+	if comic.Series != "" {
+		seriesTitle = comic.Series
+	}
+	if comic.Writer != "" {
+		writer = comic.Writer
+	}
+	if seriesTitle == "" {
+		seriesTitle = filepath.Base(it.path)
+	}
+
+	series, err := s.st.UpsertSeries(ctx, libraryID, seriesTitle, naming.Normalize(seriesTitle), writer)
+	if err != nil {
+		return err
+	}
+
 	pageCount := it.pageCount
 	pdfMode := ""
 	var parseErr error
@@ -264,11 +302,22 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 		}
 	}
 
+	title := it.info.Title
+	if comic.Title != "" {
+		title = comic.Title
+	}
+	volume := it.info.Volume
+	if comic.Volume != "" {
+		volume = comic.Volume
+	} else if comic.Number != "" {
+		volume = comic.Number
+	}
+
 	book := store.Book{
 		SeriesID:  series.ID,
 		Path:      it.path,
-		Title:     it.info.Title,
-		Volume:    it.info.Volume,
+		Title:     title,
+		Volume:    volume,
 		Size:      it.size,
 		Mtime:     it.mtime,
 		Format:    it.format,
@@ -283,7 +332,22 @@ func (s *Scanner) process(ctx context.Context, libraryID int64, root string, it 
 	} else {
 		res.Updated++
 	}
-	return parseErr
+	return errors.Join(parseErr, comicErr)
+}
+
+// maxFailureRows 限制每次扫描落库的失败条数，防止异常目录树写爆数据库。
+const maxFailureRows = 500
+
+// addFailure 把「路径: 原因」形式的问题拆成结构化记录。
+func addFailure(list []store.ScanFailure, entry string) []store.ScanFailure {
+	if len(list) >= maxFailureRows {
+		return list
+	}
+	path, reason, ok := strings.Cut(entry, ": ")
+	if !ok {
+		path, reason = entry, "处理失败"
+	}
+	return append(list, store.ScanFailure{Path: path, Reason: reason})
 }
 
 // prune 下架文件已不存在的卷。

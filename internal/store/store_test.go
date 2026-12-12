@@ -34,14 +34,14 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取结构版本失败: %v", err)
 	}
-	if v != 2 {
-		t.Fatalf("结构版本 = %d，期望 2", v)
+	if v != 3 {
+		t.Fatalf("结构版本 = %d，期望 3", v)
 	}
 
 	// 表齐全性：缺表会让后续 SELECT 报 no such table。
 	for _, table := range []string{
 		"library", "series", "book", "book_page", "progress",
-		"bookmark", "tag", "book_tag", "scan_job", "setting",
+		"bookmark", "tag", "book_tag", "scan_job", "setting", "scan_failure",
 	} {
 		if _, err := s.db.ExecContext(ctx, "SELECT 1 FROM "+table+" LIMIT 1"); err != nil {
 			t.Fatalf("表 %s 不可用: %v", table, err)
@@ -57,8 +57,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 		t.Fatalf("二次打开失败: %v", err)
 	}
 	defer func() { _ = s2.Close() }()
-	if v, _ := s2.SchemaVersion(ctx); v != 2 {
-		t.Fatalf("二次打开结构版本 = %d，期望 2", v)
+	if v, _ := s2.SchemaVersion(ctx); v != 3 {
+		t.Fatalf("二次打开结构版本 = %d，期望 3", v)
 	}
 }
 
@@ -348,8 +348,8 @@ func TestMigrateFromV1(t *testing.T) {
 	defer func() { _ = s.Close() }()
 
 	ctx := context.Background()
-	if v, _ := s.SchemaVersion(ctx); v != 2 {
-		t.Fatalf("升级后版本 = %d，期望 2", v)
+	if v, _ := s.SchemaVersion(ctx); v != 3 {
+		t.Fatalf("升级后版本 = %d，期望 3", v)
 	}
 	// hidden 列可用即说明 ALTER 成功。
 	if err := s.HideSeries(ctx, 1, true); !errors.Is(err, ErrNotFound) {
@@ -442,5 +442,68 @@ func TestListShelfSearchSortPaging(t *testing.T) {
 	}
 	if page1[0].ID == page2[0].ID {
 		t.Fatal("分页出现了重复项")
+	}
+}
+
+func TestScanFailures(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, err := s.CreateLibrary(ctx, "漫画", "/tmp/comics")
+	if err != nil {
+		t.Fatalf("创建库失败: %v", err)
+	}
+
+	if n, err := s.CountScanFailures(ctx, lib.ID); err != nil || n != 0 {
+		t.Fatalf("初始失败数 = %d, err=%v，期望 0", n, err)
+	}
+
+	first := []ScanFailure{
+		{Path: "/tmp/comics/b.cbz", Reason: "读取压缩包失败"},
+		{Path: "/tmp/comics/a.pdf", Reason: "解析 PDF 失败"},
+	}
+	if err := s.ReplaceScanFailures(ctx, lib.ID, first); err != nil {
+		t.Fatalf("写入失败清单失败: %v", err)
+	}
+	if n, _ := s.CountScanFailures(ctx, lib.ID); n != 2 {
+		t.Fatalf("失败数 = %d，期望 2", n)
+	}
+	got, err := s.ListScanFailures(ctx, lib.ID, 10)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("读取失败清单异常: %v len=%d", err, len(got))
+	}
+	// 按路径排序，便于稳定展示。
+	if got[0].Path != "/tmp/comics/a.pdf" || got[1].Path != "/tmp/comics/b.cbz" {
+		t.Fatalf("排序异常: %+v", got)
+	}
+	if got[0].CreatedAt.IsZero() {
+		t.Fatal("时间字段未填充")
+	}
+
+	// 再次扫描时整批替换，不应保留旧记录。
+	second := []ScanFailure{{Path: "/tmp/comics/c.zip", Reason: "ComicInfo.xml 内容无法解析"}}
+	if err := s.ReplaceScanFailures(ctx, lib.ID, second); err != nil {
+		t.Fatalf("替换失败清单失败: %v", err)
+	}
+	got, _ = s.ListScanFailures(ctx, lib.ID, 10)
+	if len(got) != 1 || got[0].Path != "/tmp/comics/c.zip" {
+		t.Fatalf("替换后异常: %+v", got)
+	}
+
+	// 空清单等于清空。
+	if err := s.ReplaceScanFailures(ctx, lib.ID, nil); err != nil {
+		t.Fatalf("清空失败清单失败: %v", err)
+	}
+	if n, _ := s.CountScanFailures(ctx, lib.ID); n != 0 {
+		t.Fatalf("清空后失败数 = %d，期望 0", n)
+	}
+
+	// 删除库时级联清理。
+	if err := s.ReplaceScanFailures(ctx, lib.ID, second); err != nil {
+		t.Fatalf("重新写入失败: %v", err)
+	}
+	if err := s.DeleteLibrary(ctx, lib.ID); err != nil {
+		t.Fatalf("删除库失败: %v", err)
+	}
+	if n, _ := s.CountScanFailures(ctx, lib.ID); n != 0 {
+		t.Fatalf("级联删除后失败数 = %d，期望 0", n)
 	}
 }

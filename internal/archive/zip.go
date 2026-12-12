@@ -80,6 +80,37 @@ func Read(path, name string) ([]byte, error) {
 // maxEntryBytes 限制单个条目的读取上限，防止压缩炸弹。
 const maxEntryBytes = 64 << 20
 
+// ReadNamed 读取压缩包内文件名（不含目录、大小写不敏感）匹配的条目。
+// 用于 ComicInfo.xml 这类元数据文件——它们不在图片列表里，List 看不到。
+func ReadNamed(path, base string) ([]byte, error) {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, fmt.Errorf("archive: 打开压缩包失败: %w", err)
+	}
+	defer func() { _ = zr.Close() }()
+
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		name := decodeName(f)
+		if !strings.EqualFold(filepath.Base(name), base) {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, fmt.Errorf("archive: 打开条目失败: %w", err)
+		}
+		defer func() { _ = rc.Close() }()
+		data, err := io.ReadAll(io.LimitReader(rc, maxEntryBytes))
+		if err != nil {
+			return nil, fmt.Errorf("archive: 读取条目失败: %w", err)
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("%w: %s", ErrEntryNotFound, base)
+}
+
 func listNames(path string) ([]string, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {

@@ -66,6 +66,13 @@ type Bookmark struct {
 	CreatedAt time.Time
 }
 
+// ScanFailure 是一次扫描中处理失败的文件。
+type ScanFailure struct {
+	Path      string
+	Reason    string
+	CreatedAt time.Time
+}
+
 // ScanJob 是一次扫描任务。
 type ScanJob struct {
 	ID         int64

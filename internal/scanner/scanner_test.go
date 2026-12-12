@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gitee.com/bujianjiurongyan/rypic/internal/store"
@@ -333,5 +334,151 @@ func TestPruneGuardWhenRootMissing(t *testing.T) {
 	}
 	if len(res.Errors) == 0 {
 		t.Fatal("应记录跳过下架的原因")
+	}
+}
+
+// writeCBZWithInfo 写一个带 ComicInfo.xml 的 CBZ。
+func writeCBZWithInfo(t *testing.T, path string, pages int, xml string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("创建目录失败: %v", err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := 1; i <= pages; i++ {
+		w, err := zw.Create(fmt.Sprintf("%03d.jpg", i))
+		if err != nil {
+			t.Fatalf("创建条目失败: %v", err)
+		}
+		if _, err := w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9}); err != nil {
+			t.Fatalf("写入条目失败: %v", err)
+		}
+	}
+	w, err := zw.Create("ComicInfo.xml")
+	if err != nil {
+		t.Fatalf("创建元数据条目失败: %v", err)
+	}
+	if _, err := w.Write([]byte(xml)); err != nil {
+		t.Fatalf("写入元数据失败: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("关闭压缩包失败: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("写入压缩包失败: %v", err)
+	}
+}
+
+func TestComicInfoMetadataAndFailures(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "comics")
+	writeCBZWithInfo(t, filepath.Join(root, "文件夹系列", "01.cbz"), 2, `<?xml version="1.0"?>
+<ComicInfo>
+  <Series>元数据系列</Series>
+  <Number>7</Number>
+  <Writer>某作者</Writer>
+</ComicInfo>`)
+
+	// 坏包：应登记为失败但保留在书架上，并写进失败清单。
+	broken := filepath.Join(root, "文件夹系列", "broken.cbz")
+	if err := os.WriteFile(broken, []byte("not a zip at all"), 0o644); err != nil {
+		t.Fatalf("写入坏包失败: %v", err)
+	}
+
+	s, st, libID := newScanner(t, root)
+	ctx := context.Background()
+	res, err := s.Scan(ctx, libID, Options{})
+	if err != nil {
+		t.Fatalf("扫描失败: %v", err)
+	}
+	if res.Added != 2 {
+		t.Fatalf("新增 = %d，期望 2", res.Added)
+	}
+	if res.Failed != 1 {
+		t.Fatalf("失败 = %d，期望 1：%v", res.Failed, res.Errors)
+	}
+
+	// 系列名与作者应取自 ComicInfo.xml，卷号取 Number。
+	series, err := st.ListSeries(ctx, libID, 60, 0)
+	if err != nil {
+		t.Fatalf("查询系列失败: %v", err)
+	}
+	var found bool
+	for _, sr := range series {
+		if sr.Title != "元数据系列" {
+			continue
+		}
+		found = true
+		if sr.Writer != "某作者" {
+			t.Fatalf("作者 = %q，期望 某作者", sr.Writer)
+		}
+		books, _ := st.ListBooksBySeries(ctx, sr.ID)
+		if len(books) != 1 {
+			t.Fatalf("系列内卷数 = %d，期望 1", len(books))
+		}
+		if books[0].Volume != "7" {
+			t.Fatalf("卷号 = %q，期望 7", books[0].Volume)
+		}
+		if books[0].PageCount != 2 {
+			t.Fatalf("页数 = %d，期望 2", books[0].PageCount)
+		}
+	}
+	if !found {
+		t.Fatalf("没有按 ComicInfo.xml 归组，实际系列: %+v", series)
+	}
+
+	// 失败清单：坏包一条，原因可读。
+	fails, err := st.ListScanFailures(ctx, libID, 10)
+	if err != nil {
+		t.Fatalf("读取失败清单失败: %v", err)
+	}
+	if len(fails) != 1 {
+		t.Fatalf("失败清单 = %d 条，期望 1：%+v", len(fails), fails)
+	}
+	if !strings.HasSuffix(fails[0].Path, "broken.cbz") {
+		t.Fatalf("失败路径 = %q", fails[0].Path)
+	}
+	if !strings.Contains(fails[0].Reason, "读取压缩包失败") {
+		t.Fatalf("失败原因 = %q，期望包含读取压缩包失败", fails[0].Reason)
+	}
+
+	// 修复后重新扫描，清单应被清空。
+	if err := os.Remove(broken); err != nil {
+		t.Fatalf("删除坏包失败: %v", err)
+	}
+	if _, err := s.Scan(ctx, libID, Options{}); err != nil {
+		t.Fatalf("二次扫描失败: %v", err)
+	}
+	fails, _ = st.ListScanFailures(ctx, libID, 10)
+	if len(fails) != 0 {
+		t.Fatalf("修复后失败清单 = %d 条，期望 0：%+v", len(fails), fails)
+	}
+}
+
+func TestComicInfoRenameDropsEmptySeries(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "comics")
+	path := filepath.Join(root, "文件夹", "01.cbz")
+	writeCBZWithInfo(t, path, 2, `<ComicInfo><Series>旧系列</Series></ComicInfo>`)
+
+	s, st, libID := newScanner(t, root)
+	ctx := context.Background()
+	if _, err := s.Scan(ctx, libID, Options{}); err != nil {
+		t.Fatalf("首次扫描失败: %v", err)
+	}
+
+	// 元数据改名后重新扫描：旧系列应被清掉，不留 0 卷的壳。
+	writeCBZWithInfo(t, path, 2, `<ComicInfo><Series>改名后的新系列</Series></ComicInfo>`)
+	if _, err := s.Scan(ctx, libID, Options{}); err != nil {
+		t.Fatalf("二次扫描失败: %v", err)
+	}
+
+	series, err := st.ListSeries(ctx, libID, 60, 0)
+	if err != nil {
+		t.Fatalf("查询系列失败: %v", err)
+	}
+	if len(series) != 1 {
+		t.Fatalf("系列数 = %d，期望 1（旧系列应被清理）: %+v", len(series), series)
+	}
+	if series[0].Title != "改名后的新系列" {
+		t.Fatalf("系列名 = %q，期望 改名后的新系列", series[0].Title)
 	}
 }

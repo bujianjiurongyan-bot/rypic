@@ -24,6 +24,13 @@ type scanJobView struct {
 	FinishedAt *time.Time `json:"finished_at"`
 }
 
+// scanFailureView 是扫描失败文件的对外结构。
+type scanFailureView struct {
+	Path      string    `json:"path"`
+	Reason    string    `json:"reason"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 func toScanJobView(j store.ScanJob) scanJobView {
 	return scanJobView{
 		ID: j.ID, LibraryID: j.LibraryID, Status: j.Status,
@@ -79,6 +86,39 @@ func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// handleScanFailures 返回该库最近一次扫描处理失败的文件（FR-25）。
+func (s *Server) handleScanFailures(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "库 ID 无效")
+		return
+	}
+	if _, err := s.opts.DB.GetLibrary(r.Context(), id); err != nil {
+		writeError(w, libraryErrorStatus(err), err.Error())
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.opts.DB.ListScanFailures(r.Context(), id, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	total, err := s.opts.DB.CountScanFailures(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]scanFailureView, 0, len(items))
+	for _, it := range items {
+		out = append(out, scanFailureView{Path: it.Path, Reason: it.Reason, CreatedAt: it.CreatedAt})
+	}
+	writeJSON(w, map[string]any{"failures": out, "total": total})
 }
 
 // handleScanStatus 返回该库最近一次扫描任务。

@@ -231,6 +231,7 @@
       btn.textContent = "扫描";
       load();
       loadLibraries();
+      loadFailures();
     }
   }
 
@@ -305,6 +306,49 @@
     }
   }
 
+  // loadFailures 汇总各库最近一次扫描中处理失败的文件（FR-25）。
+  async function loadFailures() {
+    var hint = $("failure-hint");
+    var list = $("failure-list");
+    if (!hint || !list) return;
+    try {
+      var res = await fetch("api/libraries", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      var data = await res.json();
+      var libs = data.libraries || [];
+
+      var rows = [];
+      for (var i = 0; i < libs.length; i++) {
+        var libName = libs[i].name;
+        var r = await fetch("api/libraries/" + libs[i].id + "/failures?limit=50", { cache: "no-store" });
+        if (!r.ok) continue;
+        var payload = await r.json();
+        (payload.failures || []).forEach(function (it) {
+          rows.push({ lib: libName, path: it.path, reason: it.reason });
+        });
+      }
+
+      list.textContent = "";
+      if (!rows.length) {
+        list.appendChild(el("li", "empty", "最近一次扫描没有失败项。"));
+        hint.textContent = "";
+        return;
+      }
+      hint.textContent = rows.length + " 项";
+      rows.slice(0, 100).forEach(function (row) {
+        var li = el("li", "failure-item");
+        li.appendChild(el("span", "path", row.path));
+        li.appendChild(el("span", "meta", row.lib + " · " + row.reason));
+        list.appendChild(li);
+      });
+      if (rows.length > 100) {
+        list.appendChild(el("li", "empty", "还有 " + (rows.length - 100) + " 项未显示"));
+      }
+    } catch (err) {
+      hint.textContent = "读取失败：" + err.message;
+    }
+  }
+
   function fmtBytes(n) {
     if (!n) return "0 B";
     if (n < 1024) return n + " B";
@@ -346,4 +390,5 @@
   loadLibraries();
   loadHidden();
   loadCache();
+  loadFailures();
 })();

@@ -121,3 +121,68 @@ func (s *Store) CountBooks(ctx context.Context) (int, error) {
 	}
 	return n, nil
 }
+
+// ReplaceScanFailures 用本次扫描的失败清单替换该库的旧记录。
+// 扫描成功结束时调用一次；中途取消则保留上一轮的结果。
+func (s *Store) ReplaceScanFailures(ctx context.Context, libraryID int64, items []ScanFailure) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM scan_failure WHERE library_id = ?`, libraryID); err != nil {
+			return fmt.Errorf("store: 清理扫描问题失败: %w", err)
+		}
+		if len(items) == 0 {
+			return nil
+		}
+		stmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO scan_failure (library_id, path, reason, created_at) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("store: 准备写入扫描问题失败: %w", err)
+		}
+		defer func() { _ = stmt.Close() }()
+
+		now := unix(time.Now())
+		for _, it := range items {
+			if _, err := stmt.ExecContext(ctx, libraryID, it.Path, it.Reason, now); err != nil {
+				return fmt.Errorf("store: 写入扫描问题失败: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// ListScanFailures 返回该库最近一次扫描的失败文件，最多 limit 条。
+func (s *Store) ListScanFailures(ctx context.Context, libraryID int64, limit int) ([]ScanFailure, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT path, reason, created_at FROM scan_failure
+		WHERE library_id = ? ORDER BY path LIMIT ?`, libraryID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询扫描问题失败: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]ScanFailure, 0, limit)
+	for rows.Next() {
+		var (
+			it ScanFailure
+			at int64
+		)
+		if err := rows.Scan(&it.Path, &it.Reason, &at); err != nil {
+			return nil, fmt.Errorf("store: 读取扫描问题失败: %w", err)
+		}
+		it.CreatedAt = ts(at)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// CountScanFailures 返回该库最近一次扫描的失败文件总数。
+func (s *Store) CountScanFailures(ctx context.Context, libraryID int64) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM scan_failure WHERE library_id = ?`, libraryID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: 统计扫描问题失败: %w", err)
+	}
+	return n, nil
+}
