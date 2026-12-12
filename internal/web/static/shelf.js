@@ -84,19 +84,26 @@
     var section = $("detail-section");
     var list = $("volume-list");
     shelf.detailId = id;
-    section.hidden = false;
-    section.scrollTop = 0;
-    $("detail-title").textContent = "读取中…";
-    list.textContent = "";
 
     try {
       var res = await fetch("api/series/" + id, { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       var data = await res.json();
+      var books = data.books || [];
+
+      // 单卷系列：点击封面直接进阅读器，不再多一层列表。
+      if (books.length === 1) {
+        location.href = "./reader.html?book=" + books[0].id;
+        return;
+      }
+
+      section.hidden = false;
+      section.scrollTop = 0;
+      list.textContent = "";
       $("detail-title").textContent = data.series.title +
         (data.series.writer ? " · " + data.series.writer : "");
 
-      (data.books || []).forEach(function (book) {
+      books.forEach(function (book) {
         var row = el("button", "volume-row");
         row.type = "button";
 
@@ -119,10 +126,13 @@
         list.appendChild(row);
       });
 
-      if (!(data.books || []).length) {
+      if (!books.length) {
         list.appendChild(el("p", "empty", "这个系列下还没有可读的文件。"));
       }
     } catch (err) {
+      section.hidden = false;
+      section.scrollTop = 0;
+      list.textContent = "";
       $("detail-title").textContent = "读取失败";
       list.appendChild(el("p", "empty", err.message));
     }
