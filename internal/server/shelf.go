@@ -32,6 +32,8 @@ type seriesView struct {
 	LastReadAt  *time.Time `json:"last_read_at"`
 	CoverBookID *int64     `json:"cover_book_id"`
 	Cover       string     `json:"cover"`
+	LibraryID   int64      `json:"library_id"`
+	LibraryName string     `json:"library_name"`
 }
 
 type bookView struct {
@@ -112,6 +114,7 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 			ID: item.ID, Title: item.Title, Writer: item.Writer,
 			BookCount: item.BookCount, ReadCount: item.ReadBookCount,
 			LastReadAt: item.LastReadAt, CoverBookID: item.CoverBookID,
+			LibraryID: item.LibraryID, LibraryName: item.LibraryName,
 		}
 		if item.CoverBookID != nil {
 			v.Cover = coverURL(*item.CoverBookID)

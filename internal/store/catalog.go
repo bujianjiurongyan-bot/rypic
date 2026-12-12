@@ -61,6 +61,8 @@ type SeriesSummary struct {
 	BookCount     int
 	ReadBookCount int
 	LastReadAt    *time.Time
+	// LibraryName 用于多库时在书架上区分同名系列。
+	LibraryName string
 }
 
 // ListSeries 返回书架列表，按最近活动倒序。
@@ -167,8 +169,10 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		       s.created_at, s.updated_at,
 		       COUNT(b.id) AS book_count,
 		       COALESCE(SUM(CASE WHEN p.book_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS read_count,
-		       MAX(p.updated_at) AS last_read_at
+		       MAX(p.updated_at) AS last_read_at,
+		       COALESCE(l.name, '') AS library_name
 		FROM series s
+		LEFT JOIN library l ON l.id = s.library_id
 		LEFT JOIN book b ON b.series_id = s.id
 		LEFT JOIN progress p ON p.book_id = b.id
 		`+where+`
@@ -190,7 +194,7 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		)
 		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer,
 			&coverID, &createdAt, &updatedAt,
-			&item.BookCount, &item.ReadBookCount, &lastAt); err != nil {
+			&item.BookCount, &item.ReadBookCount, &lastAt, &item.LibraryName); err != nil {
 			return nil, 0, fmt.Errorf("store: 读取书架失败: %w", err)
 		}
 		item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)

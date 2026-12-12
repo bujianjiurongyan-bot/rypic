@@ -520,6 +520,55 @@ dd {
   font-family: inherit;
 }
 
+/* 多库 / 收藏筛选条：可以横向滑动，按钮高度够手指点。 */
+.chips {
+  display: flex;
+  gap: 8px;
+  margin: -8px 2px 18px;
+  padding-bottom: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.chips::-webkit-scrollbar { display: none; }
+
+.chip {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.chip.is-on {
+  border-color: var(--accent);
+  background: rgba(200, 150, 62, 0.16);
+  color: var(--text);
+}
+
+.series-lib {
+  margin: 0;
+  font-size: 11px;
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+.lib-name-row { margin-bottom: 10px; }
+
+.lib-rename {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+}
+
+.lib-rename .search { height: 34px; }
+
 .more {
   width: 100%;
   min-height: 44px;

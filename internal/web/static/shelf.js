@@ -75,6 +75,10 @@
       var meta = item.book_count + " 卷";
       if (item.read_count) meta += " · 已读 " + item.read_count;
       card.appendChild(el("p", "series-meta", meta));
+      // 多库且未筛选时标出库名，避免同名系列分不清。
+      if (shelf.library === 0 && shelf.libs.length > 1 && item.library_name) {
+        card.appendChild(el("p", "series-lib", item.library_name));
+      }
       card.addEventListener("click", function () { openSeries(item.id); });
       grid.appendChild(card);
     });
@@ -145,7 +149,48 @@
   });
 
   var PAGE_SIZE = 60;
-  var shelf = { q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0 };
+  var shelf = { q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0, library: 0, libs: [] };
+
+  // 多库时在搜索框下面给出「全部库 / 各库」筛选条。
+  function renderChips() {
+    var box = $("chips");
+    box.textContent = "";
+    if (shelf.libs.length < 2) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.appendChild(chipButton("全部库", 0));
+    shelf.libs.forEach(function (lib) {
+      box.appendChild(chipButton(lib.name, lib.id));
+    });
+  }
+
+  function chipButton(text, libraryID) {
+    var btn = el("button", "chip" + (shelf.library === libraryID ? " is-on" : ""), text);
+    btn.type = "button";
+    btn.addEventListener("click", function () {
+      if (shelf.library === libraryID) return;
+      shelf.library = libraryID;
+      renderChips();
+      loadShelf(false);
+    });
+    return btn;
+  }
+
+  async function loadLibraryChips() {
+    try {
+      var res = await fetch("api/libraries", { cache: "no-store" });
+      if (!res.ok) return;
+      var data = await res.json();
+      shelf.libs = data.libraries || [];
+      var alive = shelf.libs.some(function (lib) { return lib.id === shelf.library; });
+      if (shelf.library !== 0 && !alive) shelf.library = 0;
+      renderChips();
+    } catch (err) {
+      // 拿不到库列表时保持「全部库」，不影响书架本身。
+    }
+  }
 
   async function loadShelf(append) {
     if (shelf.loading) return;
@@ -160,6 +205,7 @@
       limit: String(PAGE_SIZE),
       offset: String(append ? shelf.offset : 0)
     });
+    if (shelf.library) params.set("library", String(shelf.library));
 
     try {
       var res = await fetch("api/shelf?" + params.toString(), { cache: "no-store" });
@@ -169,7 +215,8 @@
 
       if (!append) {
         shelf.offset = 0;
-        renderContinue(data.continue || []);
+        // 继续阅读是跨库的，按库筛选时先不展示，免得混进别的库。
+        renderContinue(shelf.library ? [] : (data.continue || []));
         renderSeries(items, false);
       } else {
         renderSeries(items, true);
@@ -241,5 +288,6 @@
   // 部分 WebView 会保留上次的滚动位置，复位我们自己的滚动容器即可。
   var wrap = $("wrap");
   if (wrap) wrap.scrollTop = 0;
+  loadLibraryChips();
   loadShelf(false);
 })();

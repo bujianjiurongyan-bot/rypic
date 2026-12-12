@@ -27,6 +27,8 @@ var (
 	ErrNotDirectory = errors.New("library: 路径不是目录")
 	// ErrInvalidPath 表示路径为空、非绝对路径或不存在。
 	ErrInvalidPath = errors.New("library: 路径无效")
+	// ErrInvalidName 表示库名称为空。
+	ErrInvalidName = errors.New("library: 库名称不能为空")
 )
 
 // ParseAuthorized 解析授权目录列表。
@@ -168,6 +170,15 @@ func (m *Manager) Add(ctx context.Context, name, path string) (*store.Library, e
 // List 返回已登记的库根目录。
 func (m *Manager) List(ctx context.Context) ([]store.Library, error) {
 	return m.st.ListLibraries(ctx)
+}
+
+// Rename 修改库的显示名称；只改记录，不触碰磁盘目录。
+func (m *Manager) Rename(ctx context.Context, id int64, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ErrInvalidName
+	}
+	return m.st.UpdateLibraryName(ctx, id, name)
 }
 
 // Remove 删除库根目录（不触碰磁盘上的原始文件）。

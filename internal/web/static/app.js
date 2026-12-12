@@ -106,7 +106,13 @@
     }
     libraries.forEach(function (lib) {
       var li = el("li", "lib-item");
-      li.appendChild(el("span", "path", lib.name + " · " + lib.root_path));
+      var label = el("span", "path", lib.name + " · " + lib.root_path);
+      li.appendChild(label);
+
+      var renameBtn = el("button", "btn", "重命名");
+      renameBtn.type = "button";
+      renameBtn.addEventListener("click", function () { startRename(lib, li, label); });
+      li.appendChild(renameBtn);
 
       var scanBtn = el("button", "btn", "扫描");
       scanBtn.type = "button";
@@ -128,6 +134,68 @@
     });
   }
 
+  // startRename 把库名切换成行内输入框，保存后重新拉列表。
+  function startRename(lib, li, label) {
+    if (li.dataset.editing === "1") return;
+    li.dataset.editing = "1";
+    var box = el("div", "lib-rename");
+    var input = el("input", "search");
+    input.type = "text";
+    input.maxLength = 40;
+    input.value = lib.name;
+    input.autocomplete = "off";
+    var save = el("button", "btn", "保存");
+    save.type = "button";
+    var cancel = el("button", "btn", "取消");
+    cancel.type = "button";
+    box.appendChild(input);
+    box.appendChild(save);
+    box.appendChild(cancel);
+    li.replaceChild(box, label);
+    input.focus();
+    input.select();
+
+    cancel.addEventListener("click", function () { loadLibraries(); });
+    var submit = async function () {
+      var name = input.value.trim();
+      if (!name) {
+        $("lib-hint").textContent = "库名称不能为空";
+        return;
+      }
+      save.disabled = true;
+      try {
+        var res = await fetch("api/libraries/" + lib.id, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: name })
+        });
+        if (!res.ok && res.status !== 204) throw new Error(await responseError(res));
+        await loadLibraries();
+      } catch (err) {
+        save.disabled = false;
+        $("lib-hint").textContent = "重命名失败：" + err.message;
+      }
+    };
+    save.addEventListener("click", submit);
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      } else if (e.key === "Escape") {
+        loadLibraries();
+      }
+    });
+  }
+
+  // responseError 读服务端返回的错误文案，读不到就给个兜底。
+  async function responseError(res) {
+    try {
+      var data = await res.json();
+      if (data && data.error) return data.error;
+    } catch (e) { /* 非 JSON 时用状态码 */ }
+    return "HTTP " + res.status;
+  }
+
   async function loadLibraries() {
     var hint = $("lib-hint");
     try {
@@ -146,20 +214,18 @@
   async function addLibrary(path, btn) {
     btn.disabled = true;
     btn.textContent = "添加中…";
+    var nameInput = $("lib-name");
+    var name = nameInput ? nameInput.value.trim() : "";
     try {
       var res = await fetch("api/libraries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: path })
+        body: JSON.stringify({ path: path, name: name })
       });
       if (!res.ok) {
-        var msg = "添加失败";
-        try {
-          var j = await res.json();
-          if (j && j.error) msg = j.error;
-        } catch (e) { /* 忽略解析失败 */ }
-        throw new Error(msg);
+        throw new Error(await responseError(res));
       }
+      if (nameInput) nameInput.value = "";
       await loadLibraries();
     } catch (err) {
       btn.disabled = false;

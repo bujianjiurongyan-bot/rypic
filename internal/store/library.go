@@ -110,3 +110,19 @@ func (s *Store) TouchLibraryScanned(ctx context.Context, id int64, at time.Time)
 	}
 	return nil
 }
+
+// UpdateLibraryName 重命名库目录；只改记录里的名字，不动磁盘目录。
+func (s *Store) UpdateLibraryName(ctx context.Context, id int64, name string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE library SET name = ? WHERE id = ?`, name, id)
+	if err != nil {
+		return fmt.Errorf("store: 重命名库目录失败: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: 重命名库目录失败: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
