@@ -67,9 +67,9 @@ func TestBookMode(t *testing.T) {
 	srv, _, book := newReaderServer(t)
 	path := "/api/books/" + itoa(book.ID) + "/mode"
 
-	// 默认单页。
-	if view := bookViewOf(t, srv, book.ID); view.Mode != modeSingle {
-		t.Fatalf("默认模式 = %q，期望 single", view.Mode)
+	// 没设置过时返回空，由前端按首屏比例判断（长条漫自动进滚读）。
+	if view := bookViewOf(t, srv, book.ID); view.Mode != "" {
+		t.Fatalf("默认模式 = %q，期望空", view.Mode)
 	}
 
 	// 切到条漫连续。

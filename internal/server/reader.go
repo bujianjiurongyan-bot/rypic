@@ -25,16 +25,17 @@ func modeKey(bookID int64) string {
 	return fmt.Sprintf("book:%d:mode", bookID)
 }
 
-// bookMode 读取阅读模式，默认单页。
+// bookMode 读取已保存的阅读模式：空字符串表示用户还没选过，
+// 交由前端按首屏比例自动判断（长条漫直接进条漫模式）。
 func (s *Server) bookMode(r *http.Request, bookID int64) string {
 	if s.opts.DB == nil {
-		return modeSingle
+		return ""
 	}
 	v, err := s.opts.DB.Setting(r.Context(), modeKey(bookID))
-	if err != nil || v != modeScroll {
-		return modeSingle
+	if err != nil || (v != modeSingle && v != modeScroll) {
+		return ""
 	}
-	return modeScroll
+	return v
 }
 
 // handleSetMode 保存某本书的阅读模式。

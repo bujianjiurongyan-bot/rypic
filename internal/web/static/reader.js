@@ -321,6 +321,34 @@
     }
   }
 
+  // autoDetectStrip 处理「用户还没选过模式」的卷：首屏是远超一屏的长图就判定为长条漫。
+  // 判定成立时写入设置，下次打开直接进条漫；用户手动切回单页会覆盖这个判断。
+  var STRIP_RATIO = 2.2;
+
+  function autoDetectStrip() {
+    if (state.mode !== "single" || state.total < 3) return;
+    var img = $("page");
+    var decide = function () {
+      var w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h || h / w < STRIP_RATIO) return;
+      setMode("scroll", true);
+    };
+    if (img.naturalWidth > 0) {
+      decide();
+      return;
+    }
+    // 首屏还在路上：等它解码出尺寸再判断，超时就不管，保持单页。
+    var done = false;
+    var once = function () {
+      if (done) return;
+      done = true;
+      decide();
+    };
+    img.addEventListener("load", once);
+    img.addEventListener("error", once);
+    setTimeout(once, 3000);
+  }
+
   async function load() {
     if (!bookId) {
       showTip("缺少书籍参数");
@@ -349,6 +377,8 @@
         return;
       }
       showPage(state.page);
+      // mode 为空说明这卷从没手动切过，交给比例判断；已选过单页就不再干预。
+      if (!book.mode) autoDetectStrip();
     } catch (err) {
       showTip("读取失败：" + err.message);
     }
