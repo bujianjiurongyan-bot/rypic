@@ -78,7 +78,7 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("PUT /api/books/{id}/mode", s.handleSetMode)
 	mux.Handle("/", noCacheStatic(fileServer))
 
-	s.handler = guardMutations(s.withGatewayPrefix(mux))
+	s.handler = securityHeaders(guardMutations(s.withGatewayPrefix(mux)))
 	return s
 }
 
@@ -103,6 +103,17 @@ func (s *Server) withGatewayPrefix(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r2)
 			return
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// securityHeaders 补两条低成本的响应头：
+//   - nosniff 阻止浏览器把响应猜成别的类型；
+//   - CORP 只允许同源引用，避免别的站点用 <img> 探测书架里的页图。
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
 }

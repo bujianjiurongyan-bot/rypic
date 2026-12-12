@@ -26,6 +26,12 @@ func TestGuardMutationsRejectsCrossSite(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("跨站读请求状态码 = %d，期望 200", rec.Code)
 	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q，期望 nosniff", got)
+	}
+	if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Fatalf("Cross-Origin-Resource-Policy = %q，期望 same-origin", got)
+	}
 }
 
 func TestGuardMutationsAllowsTrustedClients(t *testing.T) {
