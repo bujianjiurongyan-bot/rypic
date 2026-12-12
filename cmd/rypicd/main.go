@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -26,8 +27,9 @@ var version = "0.1.0"
 
 func main() {
 	var (
-		addr   = flag.String("addr", os.Getenv("RYPIC_ADDR"), "可选的 TCP 监听地址，仅用于本机调试，例如 127.0.0.1:18081")
-		socket = flag.String("socket", "", "Unix Socket 路径，默认 $TRIM_APPDEST/rypic.sock")
+		addr       = flag.String("addr", os.Getenv("RYPIC_ADDR"), "可选的 TCP 监听地址，仅用于本机调试，例如 127.0.0.1:18081")
+		socket     = flag.String("socket", "", "Unix Socket 路径，默认 $TRIM_APPDEST/rypic.sock")
+		socketMode = flag.String("socket-mode", envOr("RYPIC_SOCKET_MODE", "0600"), "Unix Socket 文件权限（八进制），默认 0600")
 	)
 	flag.Parse()
 
@@ -45,6 +47,10 @@ func main() {
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Fatalf("创建数据目录失败: %v", err)
+	}
+	mode, err := strconv.ParseUint(*socketMode, 8, 32)
+	if err != nil {
+		log.Fatalf("socket 权限解析失败（需要八进制，例如 0600）: %v", err)
 	}
 
 	db, err := store.OpenInDataDir(dataDir)
@@ -103,11 +109,21 @@ func main() {
 
 	if *addr != "" {
 		// 本地调试入口，不对外暴露，也不写进 manifest。
+		// 无论传进来的是什么地址，都强制收敛到回环，避免 `:8080` 把无鉴权接口
+		// 暴露到局域网。
+		host, port, err := net.SplitHostPort(*addr)
+		if err != nil {
+			log.Fatalf("调试地址格式应为 host:port（例如 127.0.0.1:18081）: %v", err)
+		}
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			host = "127.0.0.1"
+		}
+		*addr = net.JoinHostPort(host, port)
 		tcpListener, err := net.Listen("tcp", *addr)
 		if err != nil {
 			log.Fatalf("监听 TCP 失败: %v", err)
 		}
-		log.Printf("调试模式监听 http://%s", *addr)
+		log.Printf("调试模式监听 http://%s（仅本机）", *addr)
 		go func() {
 			if err := srv.Serve(tcpListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- err
@@ -120,9 +136,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("监听 Unix Socket 失败: %v", err)
 	}
-	// 网关进程身份尚未在真机确认，先用宽松权限保证可连通，M0 真机验证后再收紧。
-	if err := os.Chmod(*socket, 0o666); err != nil {
+	// Socket 只给同 uid 的网关进程用，默认 0600：同机其他用户/容器即使能进到
+	// 安装目录也连不上，避免绕过网关直接读写书架。
+	// 若真机上网关换了身份导致连不上，可用 RYPIC_SOCKET_MODE=0666 临时放宽。
+	if err := os.Chmod(*socket, os.FileMode(mode)); err != nil {
 		log.Printf("设置 socket 权限失败: %v", err)
+	} else {
+		log.Printf("socket 权限已设为 %04o", mode)
 	}
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -145,4 +165,11 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	_ = os.Remove(*socket)
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }

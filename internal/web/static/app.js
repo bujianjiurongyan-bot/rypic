@@ -3,6 +3,9 @@
 
   var $ = function (id) { return document.getElementById(id); };
 
+  // 写请求统一带一个自定义头：跨站表单设置不了它，后端据此拒绝伪造请求。
+  var MUTATION_HEADER = { "X-Rypic-Request": "1" };
+
   function setText(id, value) {
     var el = $(id);
     if (el) el.textContent = value === "" || value === undefined || value === null ? "—" : String(value);
@@ -19,7 +22,7 @@
   async function load() {
     var status = $("status");
     try {
-      var res = await fetch("api/health", { cache: "no-store" });
+      var res = await fetch("api/health?detail=1", { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       var h = await res.json();
 
@@ -51,7 +54,7 @@
     }
 
     try {
-      var er = await fetch("api/env", { cache: "no-store" });
+      var er = await fetch("api/env?detail=1", { cache: "no-store" });
       var e = await er.json();
       setText("k-socket", e.socket);
       setText("k-path", e.request && (e.request.original_path || e.request.path));
@@ -237,7 +240,7 @@
   async function removeLibrary(id, btn) {
     btn.disabled = true;
     try {
-      var res = await fetch("api/libraries/" + id, { method: "DELETE" });
+      var res = await fetch("api/libraries/" + id, { method: "DELETE", headers: MUTATION_HEADER });
       if (!res.ok && res.status !== 204) throw new Error("移除失败");
       await loadLibraries();
     } catch (err) {
@@ -254,7 +257,7 @@
     var hint = $("lib-hint");
     btn.disabled = true;
     try {
-      var res = await fetch("api/libraries/" + id + "/scan", { method: "POST" });
+      var res = await fetch("api/libraries/" + id + "/scan", { method: "POST", headers: MUTATION_HEADER });
       if (!res.ok) {
         var msg = "启动扫描失败";
         try {
@@ -304,7 +307,7 @@
   async function cancelScan(id, btn) {
     btn.disabled = true;
     try {
-      var res = await fetch("api/libraries/" + id + "/scan/cancel", { method: "POST" });
+      var res = await fetch("api/libraries/" + id + "/scan/cancel", { method: "POST", headers: MUTATION_HEADER });
       if (!res.ok && res.status !== 202) throw new Error("取消失败");
       $("lib-hint").textContent = "正在取消…";
     } catch (err) {
@@ -394,7 +397,7 @@
   $("cache-clear").addEventListener("click", async function () {
     if (!window.confirm("清空封面与页图缓存？\n\n缓存会自动重建，不影响书架和阅读进度。")) return;
     try {
-      var res = await fetch("api/cache/clear", { method: "POST" });
+      var res = await fetch("api/cache/clear", { method: "POST", headers: MUTATION_HEADER });
       if (!res.ok) throw new Error("HTTP " + res.status);
       await loadCache();
       $("cache-hint").textContent = "已清理";

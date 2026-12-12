@@ -15,12 +15,21 @@ log_msg() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
 }
 
+# pid_is_rypic 确认这个 pid 真的是 rypicd：进程退出后 pid 可能被系统复用，
+# 只凭 pid 文件就发信号有误杀无关进程的风险。
+pid_is_rypic() {
+    local pid="$1"
+    [ -r "/proc/${pid}/cmdline" ] || return 1
+    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "rypicd"
+}
+
 is_running() {
     [ -f "${PID_FILE}" ] || return 1
     local pid
     pid="$(head -n 1 "${PID_FILE}" 2>/dev/null | tr -d '[:space:]')"
     [ -n "${pid}" ] || return 1
-    kill -0 "${pid}" 2>/dev/null
+    kill -0 "${pid}" 2>/dev/null || return 1
+    pid_is_rypic "${pid}"
 }
 
 start_app() {
@@ -65,12 +74,12 @@ stop_app() {
     kill -TERM "${pid}" 2>/dev/null
 
     local i=0
-    while kill -0 "${pid}" 2>/dev/null && [ "${i}" -lt 10 ]; do
+    while kill -0 "${pid}" 2>/dev/null && pid_is_rypic "${pid}" && [ "${i}" -lt 10 ]; do
         sleep 1
         i=$((i + 1))
     done
 
-    if kill -0 "${pid}" 2>/dev/null; then
+    if kill -0 "${pid}" 2>/dev/null && pid_is_rypic "${pid}"; then
         log_msg "强制结束进程 ${pid}"
         kill -KILL "${pid}" 2>/dev/null
     fi

@@ -7,7 +7,9 @@ VAR_DIR="${TRIM_PKGVAR:-}"
 
 if [ -n "${VAR_DIR}" ] && [ -f "${VAR_DIR}/app.pid" ]; then
     pid="$(head -n 1 "${VAR_DIR}/app.pid" 2>/dev/null | tr -d '[:space:]')"
-    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+    # 顺手核对 cmdline：pid 可能已被系统复用，别误杀无关进程。
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null &&
+        tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "rypicd"; then
         kill -TERM "${pid}" 2>/dev/null
     fi
 fi

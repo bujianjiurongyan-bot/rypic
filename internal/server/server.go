@@ -78,7 +78,7 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("PUT /api/books/{id}/mode", s.handleSetMode)
 	mux.Handle("/", noCacheStatic(fileServer))
 
-	s.handler = s.withGatewayPrefix(mux)
+	s.handler = guardMutations(s.withGatewayPrefix(mux))
 	return s
 }
 
@@ -107,6 +107,49 @@ func (s *Server) withGatewayPrefix(next http.Handler) http.Handler {
 	})
 }
 
+// guardMutations 挡住来源不明的写请求，防跨站请求伪造（CSRF）。
+// 应用自己没有登录态，但请求会带着网关的会话 Cookie，别的网站只要放一个表单
+// 就能触发「开始扫描」「清理缓存」这类不需要请求体的 POST。
+func guardMutations(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isMutatingMethod(r.Method) && !trustedMutation(r) {
+			writeError(w, http.StatusForbidden, "拒绝来源不明的写请求")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return true
+}
+
+// trustedMutation 按可靠性依次判断：
+//   - 浏览器明确声明 cross-site：一律拒绝；
+//   - 浏览器声明 same-origin/same-site：放行；
+//   - 没有 Sec-Fetch-Site 的是非浏览器调用，要求 JSON 请求体或自定义头，
+//     这两者跨站表单都设置不了。
+func trustedMutation(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site":
+		return false
+	case "same-origin", "same-site":
+		return true
+	}
+	if r.Header.Get("X-Rypic-Request") != "" {
+		return true
+	}
+	ct := r.Header.Get("Content-Type")
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(ct), "application/json")
+}
+
 // noCacheStatic 给内嵌静态资源关闭缓存。
 // 资源只在应用升级时变化，体积很小；如果让浏览器缓存旧的 JS/CSS，
 // 升级后会出现新 HTML 配旧脚本的情况，排查成本远高于重新下载几十 KB。
@@ -117,19 +160,25 @@ func noCacheStatic(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+// handleHealth 默认只回运行状态；进程号、绝对路径、数据库体量要显式带上
+// ?detail=1 才返回，避免这些信息被随手探测到。
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{
-		"ok":       true,
-		"app":      "rypic",
-		"version":  s.version,
-		"uptime":   int(time.Since(s.started).Seconds()),
-		"time":     time.Now().Format(time.RFC3339),
-		"go":       runtime.Version(),
-		"os":       runtime.GOOS,
-		"arch":     runtime.GOARCH,
-		"pid":      os.Getpid(),
-		"data_dir": s.opts.DataDir,
+		"ok":      true,
+		"app":     "rypic",
+		"version": s.version,
+		"uptime":  int(time.Since(s.started).Seconds()),
+		"time":    time.Now().Format(time.RFC3339),
 	}
+	if r.URL.Query().Get("detail") != "1" {
+		writeJSON(w, payload)
+		return
+	}
+	payload["go"] = runtime.Version()
+	payload["os"] = runtime.GOOS
+	payload["arch"] = runtime.GOARCH
+	payload["pid"] = os.Getpid()
+	payload["data_dir"] = s.opts.DataDir
 	if s.opts.DB != nil {
 		payload["db"] = s.dbStatus()
 	}
@@ -152,22 +201,15 @@ func (s *Server) dbStatus() map[string]any {
 	return out
 }
 
+// handleEnv 回显网关身份，方便排查前缀与用户识别。
+// data_dir/socket/授权目录属于主机内部信息，只在 ?detail=1 时返回。
 func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request) {
-	authorizedPaths := []string{}
-	if s.opts.Libraries != nil {
-		authorizedPaths = s.opts.Libraries.Authorized()
-	}
-	writeJSON(w, map[string]any{
+	payload := map[string]any{
 		"appname":     os.Getenv("TRIM_APPNAME"),
 		"appver":      os.Getenv("TRIM_APPVER"),
 		"app_status":  os.Getenv("TRIM_APP_STATUS"),
-		"app_dest":    os.Getenv("TRIM_APPDEST"),
-		"data_dir":    s.opts.DataDir,
-		"socket":      s.opts.SocketPath,
 		"sys_version": os.Getenv("TRIM_SYS_VERSION"),
 		"sys_arch":    os.Getenv("TRIM_SYS_ARCH"),
-		"run_user":    os.Getenv("TRIM_RUN_USERNAME"),
-		"authorized":  authorizedPaths,
 		"gateway": map[string]string{
 			"user_id":  r.Header.Get("X-Trim-Userid"),
 			"username": r.Header.Get("X-Trim-Username"),
@@ -176,9 +218,16 @@ func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request) {
 		"request": map[string]string{
 			"path":          r.URL.Path,
 			"original_path": headerOr(r, "X-Rypic-Original-Path", r.URL.Path),
-			"host":          r.Host,
 		},
-	})
+	}
+	if r.URL.Query().Get("detail") == "1" {
+		payload["data_dir"] = s.opts.DataDir
+		payload["socket"] = s.opts.SocketPath
+		if s.opts.Libraries != nil {
+			payload["authorized"] = s.opts.Libraries.Authorized()
+		}
+	}
+	writeJSON(w, payload)
 }
 
 func headerOr(r *http.Request, key, fallback string) string {

@@ -37,9 +37,8 @@ func newTestServer(t *testing.T) (*Server, string) {
 func do(t *testing.T, srv *Server, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	// 写接口会校验来源，这里统一按 JSON 客户端模拟。
+	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	return rec
