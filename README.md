@@ -13,7 +13,7 @@
 
 ## 当前状态
 
-**v0.20.1，已进入上架收尾**：M0–M3 完成，真机覆盖安装、打开、停启、网关身份均验收通过；剩下证书签名与商店素材（见 [规划](docs/规划.md) 第 11 节）。
+**v1.0.0，上架收尾**：M0–M3 完成，真机覆盖安装、打开、停启、网关身份均验收通过；剩下证书签名与商店素材（见 [规划](docs/规划.md) 第 11 节）。
 
 **主链路**：授权目录 → 扫描入库 → 书架（继续阅读 + 系列墙 + 系列详情）→ 阅读器（翻页、RTL、进度续读、条漫模式）。
 
@@ -80,6 +80,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 # 同时打包出 rypic.fpk（无签名，仅本地测试）
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Pack
+
+# 上架用：签名打包（需先 fnpack cert import 导入开发者证书）
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Pack -Sign
 
 # 编译 Windows 调试版到 dist\rypicd.exe
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Windows

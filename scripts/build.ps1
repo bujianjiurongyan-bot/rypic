@@ -1,6 +1,7 @@
 param(
     [switch]$Windows,
-    [switch]$Pack
+    [switch]$Pack,
+    [switch]$Sign
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,7 +47,10 @@ if (-not $Windows) {
 if ($Pack) {
     Push-Location $root
     try {
-        & fnpack build --directory (Join-Path $root 'deploy\fnos') --nosign
+        # 默认打未签名包仅供自测；上架前用 -Sign（需先 fnpack cert import）。
+        $packArgs = @('build', '--directory', (Join-Path $root 'deploy\fnos'))
+        if (-not $Sign) { $packArgs += '--nosign' }
+        & fnpack @packArgs
         if ($LASTEXITCODE -ne 0) { throw "fnpack build failed: $LASTEXITCODE" }
     } finally {
         Pop-Location
