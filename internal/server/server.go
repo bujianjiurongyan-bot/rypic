@@ -74,7 +74,8 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("GET /api/books/{id}/pages/{page}", s.handlePageImage)
 	mux.HandleFunc("PUT /api/books/{id}/progress", s.handleSaveProgress)
 	mux.HandleFunc("PUT /api/books/{id}/direction", s.handleSetDirection)
-	mux.Handle("/", noCacheHTML(fileServer))
+	mux.HandleFunc("PUT /api/books/{id}/mode", s.handleSetMode)
+	mux.Handle("/", noCacheStatic(fileServer))
 
 	s.handler = s.withGatewayPrefix(mux)
 	return s
@@ -105,12 +106,12 @@ func (s *Server) withGatewayPrefix(next http.Handler) http.Handler {
 	})
 }
 
-// noCacheHTML 给 HTML 关闭缓存，静态资源后续再加长期缓存。
-func noCacheHTML(next http.Handler) http.Handler {
+// noCacheStatic 给内嵌静态资源关闭缓存。
+// 资源只在应用升级时变化，体积很小；如果让浏览器缓存旧的 JS/CSS，
+// 升级后会出现新 HTML 配旧脚本的情况，排查成本远高于重新下载几十 KB。
+func noCacheStatic(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".html") || r.URL.Path == "/" {
-			w.Header().Set("Cache-Control", "no-store")
-		}
+		w.Header().Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
 }

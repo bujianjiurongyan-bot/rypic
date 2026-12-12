@@ -13,12 +13,16 @@
     <header class="reader-bar">
       <a class="navlink" href="./" id="back">← 书架</a>
       <span class="reader-title" id="title">读取中…</span>
+      <button class="navlink" type="button" id="mode-toggle">单页</button>
       <button class="navlink" type="button" id="dir-toggle">从右到左</button>
     </header>
 
     <div class="reader-stage" id="stage">
       <div class="zoom" id="zoom">
         <img class="page" id="page" alt="">
+      </div>
+      <div class="reader-scroll" id="scroll" hidden>
+        <div class="scroll-inner" id="scroll-inner"></div>
       </div>
       <p class="reader-tip" id="tip" hidden></p>
     </div>

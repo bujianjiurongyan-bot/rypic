@@ -15,6 +15,57 @@ func directionKey(bookID int64) string {
 	return fmt.Sprintf("book:%d:direction", bookID)
 }
 
+// 阅读模式：单页翻页，或条漫那样的竖向连续滚动。
+const (
+	modeSingle = "single"
+	modeScroll = "scroll"
+)
+
+func modeKey(bookID int64) string {
+	return fmt.Sprintf("book:%d:mode", bookID)
+}
+
+// bookMode 读取阅读模式，默认单页。
+func (s *Server) bookMode(r *http.Request, bookID int64) string {
+	if s.opts.DB == nil {
+		return modeSingle
+	}
+	v, err := s.opts.DB.Setting(r.Context(), modeKey(bookID))
+	if err != nil || v != modeScroll {
+		return modeSingle
+	}
+	return modeScroll
+}
+
+// handleSetMode 保存某本书的阅读模式。
+func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "卷 ID 无效")
+		return
+	}
+	var payload struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if payload.Mode != modeSingle && payload.Mode != modeScroll {
+		writeError(w, http.StatusBadRequest, "模式只能是 single 或 scroll")
+		return
+	}
+	if err := s.opts.DB.SetSetting(r.Context(), modeKey(id), payload.Mode); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // bookDirection 读取阅读方向，默认从右到左（日漫习惯）。
 func (s *Server) bookDirection(r *http.Request, bookID int64) string {
 	if s.opts.DB == nil {

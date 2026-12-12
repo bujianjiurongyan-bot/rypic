@@ -1,0 +1,111 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"gitee.com/bujianjiurongyan/rypic/internal/library"
+	"gitee.com/bujianjiurongyan/rypic/internal/store"
+)
+
+// newReaderServer 准备一个带库、系列与一卷的测试服务。
+func newReaderServer(t *testing.T) (*Server, *store.Store, *store.Book) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "comics")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("创建目录失败: %v", err)
+	}
+	st, err := store.OpenInDataDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("打开数据库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	lib, err := st.CreateLibrary(ctx, "漫画", root)
+	if err != nil {
+		t.Fatalf("创建库失败: %v", err)
+	}
+	series, err := st.UpsertSeries(ctx, lib.ID, "长条漫", "长条漫", "")
+	if err != nil {
+		t.Fatalf("创建系列失败: %v", err)
+	}
+	book, err := st.UpsertBook(ctx, store.Book{
+		SeriesID: series.ID, Path: filepath.Join(root, "strip.cbz"),
+		Title: "第一话", Format: "cbz", PageCount: 12,
+	})
+	if err != nil {
+		t.Fatalf("写入卷失败: %v", err)
+	}
+
+	srv := New("test", Options{
+		DataDir:   t.TempDir(),
+		DB:        st,
+		Libraries: library.New(st, []string{root}),
+	})
+	return srv, st, book
+}
+
+func bookViewOf(t *testing.T, srv *Server, id int64) bookView {
+	t.Helper()
+	rec := do(t, srv, http.MethodGet, "/api/books/"+itoa(id), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("详情状态码 = %d，期望 200：%s", rec.Code, rec.Body.String())
+	}
+	var view bookView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatalf("解析详情失败: %v", err)
+	}
+	return view
+}
+
+func TestBookMode(t *testing.T) {
+	srv, _, book := newReaderServer(t)
+	path := "/api/books/" + itoa(book.ID) + "/mode"
+
+	// 默认单页。
+	if view := bookViewOf(t, srv, book.ID); view.Mode != modeSingle {
+		t.Fatalf("默认模式 = %q，期望 single", view.Mode)
+	}
+
+	// 切到条漫连续。
+	rec := do(t, srv, http.MethodPut, path, `{"mode":"scroll"}`)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("切换状态码 = %d，期望 204：%s", rec.Code, rec.Body.String())
+	}
+	if view := bookViewOf(t, srv, book.ID); view.Mode != modeScroll {
+		t.Fatalf("切换后模式 = %q，期望 scroll", view.Mode)
+	}
+
+	// 非法值被拒绝，且不影响已保存的模式。
+	rec = do(t, srv, http.MethodPut, path, `{"mode":"double"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法模式状态码 = %d，期望 400", rec.Code)
+	}
+	if view := bookViewOf(t, srv, book.ID); view.Mode != modeScroll {
+		t.Fatalf("非法请求后模式 = %q，期望仍为 scroll", view.Mode)
+	}
+
+	// 方向与模式互不干扰。
+	rec = do(t, srv, http.MethodPut, "/api/books/"+itoa(book.ID)+"/direction", `{"direction":"ltr"}`)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("方向状态码 = %d，期望 204：%s", rec.Code, rec.Body.String())
+	}
+	view := bookViewOf(t, srv, book.ID)
+	if view.Direction != "ltr" || view.Mode != modeScroll {
+		t.Fatalf("方向/模式 = %q/%q，期望 ltr/scroll", view.Direction, view.Mode)
+	}
+
+	// 切回单页。
+	rec = do(t, srv, http.MethodPut, path, `{"mode":"single"}`)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("切回状态码 = %d，期望 204", rec.Code)
+	}
+	if view := bookViewOf(t, srv, book.ID); view.Mode != modeSingle {
+		t.Fatalf("切回后模式 = %q，期望 single", view.Mode)
+	}
+}

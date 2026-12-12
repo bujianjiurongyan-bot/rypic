@@ -47,6 +47,7 @@ type bookView struct {
 	AddedAt   time.Time `json:"added_at"`
 	Cover     string    `json:"cover"`
 	Direction string    `json:"direction,omitempty"`
+	Mode      string    `json:"mode,omitempty"`
 }
 
 func coverURL(bookID int64) string {
@@ -253,6 +254,7 @@ func (s *Server) handleBookDetail(w http.ResponseWriter, r *http.Request) {
 		Format: book.Format, PageCount: book.PageCount, PDFMode: book.PDFMode,
 		Page: page, Percent: percent, AddedAt: book.AddedAt,
 		Cover: coverURL(book.ID), Direction: s.bookDirection(r, book.ID),
+		Mode: s.bookMode(r, book.ID),
 	})
 }
 

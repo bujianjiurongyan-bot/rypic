@@ -556,6 +556,55 @@ dd {
 
 .reader-stage { touch-action: none; }
 
+/* 条漫模式：竖向滚动交给内层容器，触摸只允许纵向拖动。 */
+.reader-stage.is-scroll { touch-action: pan-y; }
+
+.zoom[hidden] { display: none; }
+
+.reader-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  /* 高度变化时由脚本自己补偿滚动位置，避免和浏览器锚定重复计算。 */
+  overflow-anchor: none;
+}
+
+.reader-scroll[hidden] { display: none; }
+
+.scroll-inner {
+  width: 100%;
+  line-height: 0;
+}
+
+.strip-item {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #0b0c0f;
+}
+
+.strip-item img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.strip-item.broken::after {
+  content: "本页无法显示";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
 .zoom {
   width: 100%;
   height: 100%;

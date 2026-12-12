@@ -8,6 +8,8 @@
     page: 1,
     total: 0,
     direction: "rtl",
+    // mode: "single" 单页翻页；"scroll" 条漫式竖向连续。
+    mode: "single",
     saveTimer: null,
     objectURL: null,
     loading: false,
@@ -112,6 +114,213 @@
     }).catch(function () { /* 进度保存失败不打断阅读 */ });
   }
 
+  // ---- 条漫连续模式 ----
+  var scroll = { el: null, inner: null, items: [], ratio: 1.5 };
+  var scrollTick = false;
+  var buildSeq = 0;
+
+  function clampRatio(r) {
+    if (!isFinite(r) || r <= 0) return 1.5;
+    return Math.min(12, Math.max(0.2, r));
+  }
+
+  // probeRatio 先取一页量出宽高比，让占位高度接近真实值，减少滚动中跳动。
+  function probeRatio(page) {
+    return new Promise(function (resolve) {
+      var probe = new Image();
+      var done = false;
+      var finish = function (ratio) {
+        if (done) return;
+        done = true;
+        resolve(ratio);
+      };
+      probe.onload = function () {
+        finish(clampRatio(probe.naturalHeight / probe.naturalWidth));
+      };
+      probe.onerror = function () { finish(1.5); };
+      probe.src = pageURL(page);
+      setTimeout(function () { finish(1.5); }, 5000);
+    });
+  }
+
+  async function buildScroll() {
+    var seq = ++buildSeq;
+    scroll.el = $("scroll");
+    scroll.inner = $("scroll-inner");
+    scroll.inner.textContent = "";
+    scroll.items = [];
+
+    // 单页模式刚显示过一页时直接复用它的比例，不必再请求一次。
+    var shown = $("page");
+    if (shown && shown.src && shown.naturalWidth > 0) {
+      scroll.ratio = clampRatio(shown.naturalHeight / shown.naturalWidth);
+    } else {
+      scroll.ratio = await probeRatio(state.page);
+    }
+    // 测量期间又切换了模式或重新构建，这一轮就作废。
+    if (seq !== buildSeq || state.mode !== "scroll") return;
+
+    var width = scroll.inner.clientWidth || scroll.el.clientWidth;
+    for (var i = 1; i <= state.total; i++) {
+      var item = document.createElement("div");
+      item.className = "strip-item";
+      item.style.height = Math.ceil(width * scroll.ratio) + "px";
+
+      var img = document.createElement("img");
+      img.alt = "第 " + i + " 页";
+      img.decoding = "async";
+      item.appendChild(img);
+
+      scroll.inner.appendChild(item);
+      scroll.items.push({
+        el: item, img: img, ratio: scroll.ratio, loaded: false, loading: false
+      });
+    }
+
+    loadWindow(state.page);
+    scroll.el.scrollTop = stripTop(state.page);
+    // 页码与滑杆在这里先刷一次：syncScrollPage 在页码没变时会直接返回。
+    $("page-label").textContent = label();
+    $("slider").value = String(state.page);
+    syncScrollPage();
+  }
+
+  function stripTop(page) {
+    var item = scroll.items[page - 1];
+    if (!item) return 0;
+    var base = scroll.el.getBoundingClientRect().top;
+    return item.el.getBoundingClientRect().top - base + scroll.el.scrollTop;
+  }
+
+  function pageAtScroll() {
+    var items = scroll.items;
+    if (!items.length) return 1;
+    var base = scroll.el.getBoundingClientRect().top;
+    var lo = 0;
+    var hi = items.length - 1;
+    var ans = 0;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (items[mid].el.getBoundingClientRect().top - base <= 1) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans + 1;
+  }
+
+  function loadStrip(page) {
+    var item = scroll.items[page - 1];
+    if (!item || item.loaded || item.loading) return;
+    item.loading = true;
+    item.img.onload = function () {
+      item.loading = false;
+      item.loaded = true;
+      item.ratio = clampRatio(item.img.naturalHeight / item.img.naturalWidth);
+      // 交给图片自己撑高，宽高比精确，页与页之间没有缝。
+      var before = item.el.offsetHeight;
+      item.el.style.height = "";
+      var after = item.el.offsetHeight;
+      // 这一页完全在视口上方时，高度变化会把当前内容顶走，按差值补回滚动位置。
+      if (after !== before) {
+        var top = item.el.getBoundingClientRect().top - scroll.el.getBoundingClientRect().top;
+        if (top + after <= 0) {
+          scroll.el.scrollTop += after - before;
+        }
+      }
+    };
+    item.img.onerror = function () {
+      item.loading = false;
+      item.el.classList.add("broken");
+    };
+    item.img.src = pageURL(page);
+  }
+
+  // loadWindow 预载视口附近若干页；离得远的卸载掉，长条漫才不会吃光内存。
+  function loadWindow(page) {
+    var from = Math.max(1, page - 3);
+    var to = Math.min(state.total, page + 5);
+    for (var p = from; p <= to; p++) loadStrip(p);
+
+    for (var i = 0; i < scroll.items.length; i++) {
+      var item = scroll.items[i];
+      if (!item.loaded) continue;
+      if (Math.abs(i + 1 - page) > 24) {
+        // 卸载前先用已测得比例固定高度，否则这一页会塌成 0 高。
+        var width = scroll.inner.clientWidth;
+        item.el.style.height = Math.ceil(width * item.ratio) + "px";
+        item.img.removeAttribute("src");
+        item.loaded = false;
+      }
+    }
+  }
+
+  function scrollToPage(page, smooth) {
+    if (!scroll.items.length) return;
+    page = Math.min(Math.max(1, page), scroll.items.length);
+    state.page = page;
+    $("page-label").textContent = label();
+    $("slider").value = String(page);
+    loadWindow(page);
+    var top = stripTop(page);
+    if (smooth) {
+      scroll.el.scrollTo({ top: top, behavior: "smooth" });
+    } else {
+      scroll.el.scrollTop = top;
+    }
+    scheduleSave();
+  }
+
+  // syncScrollPage 把滚动位置换算成页码，滑杆与进度跟着走。
+  function syncScrollPage() {
+    if (state.mode !== "scroll") return;
+    var page = pageAtScroll();
+    loadWindow(page);
+    if (page === state.page) return;
+    state.page = page;
+    $("page-label").textContent = label();
+    $("slider").value = String(page);
+    scheduleSave();
+  }
+
+  async function setMode(mode, persist) {
+    if (persist === undefined) persist = true;
+    var changing = state.mode !== mode;
+    state.mode = mode;
+    $("mode-toggle").textContent = mode === "scroll" ? "条漫" : "单页";
+
+    if (mode === "scroll") {
+      hideTip();
+      resetZoom(false);
+      $("zoom").hidden = true;
+      $("dir-toggle").hidden = true;
+      $("scroll").hidden = false;
+      $("stage").classList.add("is-scroll");
+      setBusy(true);
+      try {
+        await buildScroll();
+      } finally {
+        setBusy(false);
+      }
+    } else {
+      $("scroll").hidden = true;
+      $("zoom").hidden = false;
+      $("dir-toggle").hidden = false;
+      $("stage").classList.remove("is-scroll");
+      if (changing) showPage(state.page);
+    }
+
+    if (persist && changing) {
+      fetch("api/books/" + bookId + "/mode", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: mode })
+      }).catch(function () { /* 模式保存失败不打断阅读 */ });
+    }
+  }
+
   async function load() {
     if (!bookId) {
       showTip("缺少书籍参数");
@@ -134,7 +343,12 @@
         return;
       }
       // 不再按 pdf_mode 提前拦截：先试着抽页，失败再显示原因。
-      showPage(book.page > 0 ? book.page : 1);
+      state.page = book.page > 0 ? book.page : 1;
+      if (book.mode === "scroll") {
+        setMode("scroll", false);
+        return;
+      }
+      showPage(state.page);
     } catch (err) {
       showTip("读取失败：" + err.message);
     }
@@ -147,7 +361,16 @@
   });
 
   $("slider").addEventListener("input", function (e) {
-    showPage(parseInt(e.target.value, 10) || 1);
+    var page = parseInt(e.target.value, 10) || 1;
+    if (state.mode === "scroll") {
+      scrollToPage(page, false);
+      return;
+    }
+    showPage(page);
+  });
+
+  $("mode-toggle").addEventListener("click", function () {
+    setMode(state.mode === "scroll" ? "single" : "scroll");
   });
 
   $("dir-toggle").addEventListener("click", function () {
@@ -161,13 +384,22 @@
   });
 
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      saveProgress();
+      location.href = "./";
+      return;
+    }
+    if (state.mode === "scroll") {
+      // 条漫模式纵向滚动交给浏览器，方向键只做整页跳转。
+      if (e.key === "ArrowLeft") scrollToPage(state.page + 1, true);
+      else if (e.key === "ArrowRight") scrollToPage(state.page - 1, true);
+      return;
+    }
     var rtl = state.direction === "rtl";
     if (e.key === "ArrowLeft") {
       go(rtl ? 1 : -1);
     } else if (e.key === "ArrowRight") {
       go(rtl ? -1 : 1);
-    } else if (e.key === "Escape") {
-      location.href = "./";
     }
   });
 
@@ -216,7 +448,7 @@
   // 单击翻页：延迟 260ms 执行，给双击缩放留出判定窗口。
   var pendingTap = null;
   function tapTurn(x) {
-    if (zoom.scale > 1) return;
+    if (state.mode === "scroll" || zoom.scale > 1) return;
     var right = x > $("stage").clientWidth / 2;
     var rtl = state.direction === "rtl";
     // RTL（日漫）：右半边是上一页，左半边是下一页。
@@ -226,6 +458,7 @@
   // 手势优先级：双指缩放 > 放大后拖动 > 单指滑动翻页 > 双击缩放。
   var stage = $("stage");
   stage.addEventListener("touchstart", function (e) {
+    if (state.mode === "scroll") return;
     if (e.touches.length === 2) {
       gesture.mode = "pinch";
       gesture.dist0 = distance(e.touches[0], e.touches[1]);
@@ -241,6 +474,7 @@
   }, { passive: true });
 
   stage.addEventListener("touchmove", function (e) {
+    if (state.mode === "scroll") return;
     if (gesture.mode === "pinch" && e.touches.length === 2) {
       var d = distance(e.touches[0], e.touches[1]);
       if (gesture.dist0 > 0) {
@@ -257,6 +491,7 @@
   }, { passive: true });
 
   stage.addEventListener("touchend", function (e) {
+    if (state.mode === "scroll") return;
     var mode = gesture.mode;
     gesture.mode = "";
     if (!e.changedTouches.length) return;
@@ -306,6 +541,32 @@
   if (!("ontouchstart" in window)) {
     stage.addEventListener("click", function (e) { tapTurn(e.clientX); });
   }
+
+  // 条漫模式：滚动一帧只换算一次页码，避免频繁布局查询。
+  $("scroll").addEventListener("scroll", function () {
+    if (scrollTick) return;
+    scrollTick = true;
+    requestAnimationFrame(function () {
+      scrollTick = false;
+      syncScrollPage();
+    });
+  }, { passive: true });
+
+  // 窗口尺寸变化后图片宽度变了，重算占位高度并回到当前页。
+  var resizeTimer = null;
+  window.addEventListener("resize", function () {
+    if (state.mode !== "scroll" || !scroll.items.length) return;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      var width = scroll.inner.clientWidth;
+      for (var i = 0; i < scroll.items.length; i++) {
+        var item = scroll.items[i];
+        if (item.loaded) continue; // 已加载的高度由图片自己决定
+        item.el.style.height = Math.ceil(width * item.ratio) + "px";
+      }
+      scroll.el.scrollTop = stripTop(state.page);
+    }, 200);
+  });
 
   window.addEventListener("pagehide", saveProgress);
 
