@@ -71,6 +71,18 @@
       var card = el("button", "series-card");
       card.type = "button";
       card.appendChild(coverBox(item.cover));
+
+      // 收藏是卡片上的独立小按钮，点它不影响进入系列。
+      var star = el("span", "star" + (item.favorite ? " is-on" : ""), item.favorite ? "★" : "☆");
+      star.setAttribute("role", "button");
+      star.setAttribute("aria-label", item.favorite ? "取消收藏" : "收藏");
+      star.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleFavorite(item, star);
+      });
+      card.appendChild(star);
+
       card.appendChild(el("p", "series-title", item.title));
       var meta = item.book_count + " 卷";
       if (item.read_count) meta += " · 已读 " + item.read_count;
@@ -82,6 +94,63 @@
       card.addEventListener("click", function () { openSeries(item.id); });
       grid.appendChild(card);
     });
+  }
+
+  // toggleFavorite 收藏 / 取消收藏；在「只看收藏」里取消后立即从列表移除。
+  async function toggleFavorite(item, star) {
+    var next = !item.favorite;
+    star.textContent = "…";
+    try {
+      var res = await fetch("api/series/" + item.id + "/favorite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ favorite: next })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      item.favorite = next;
+      star.textContent = next ? "★" : "☆";
+      star.classList.toggle("is-on", next);
+      star.setAttribute("aria-label", next ? "取消收藏" : "收藏");
+      if (shelf.favorite && !next) loadShelf(false);
+    } catch (err) {
+      star.textContent = item.favorite ? "★" : "☆";
+      $("shelf-hint").textContent = "收藏失败：" + err.message;
+    }
+  }
+
+  // volumeMeta 生成卷行副标题：格式、页数、读过或已读。
+  function volumeMeta(book) {
+    var meta = book.format ? book.format.toUpperCase() : "";
+    if (book.page_count) meta += (meta ? " · " : "") + book.page_count + " 页";
+    if (book.read) meta += " · 已读";
+    else if (book.page) meta += " · 读到第 " + book.page + " 页";
+    return meta;
+  }
+
+  // toggleBookRead 标记整卷已读 / 未读，并就地更新这一行的显示。
+  async function toggleBookRead(book, act, metaEl, bar) {
+    var next = !book.read;
+    act.textContent = "…";
+    try {
+      var res = await fetch("api/books/" + book.id + "/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ read: next })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      book.read = next;
+      book.page = next ? book.page_count : 0;
+      book.percent = next ? 1 : 0;
+      act.textContent = next ? "标为未读" : "标为已读";
+      act.classList.toggle("is-read", next);
+      metaEl.textContent = volumeMeta(book);
+      if (bar) bar.firstChild.style.width = Math.round(book.percent * 100) + "%";
+      // 书架上的「已读 N」统计跟着变，回到书架时刷新一次。
+      shelf.stale = true;
+    } catch (err) {
+      act.textContent = book.read ? "标为未读" : "标为已读";
+      $("shelf-hint").textContent = "标记失败：" + err.message;
+    }
   }
 
   async function openSeries(id) {
@@ -115,15 +184,26 @@
         var name = book.volume ? book.volume + " · " + book.title : book.title;
         main.appendChild(el("p", "volume-title", name));
 
-        var meta = book.format.toUpperCase();
-        if (book.page_count) meta += " · " + book.page_count + " 页";
-        if (book.page) meta += " · 读到第 " + book.page + " 页";
-        main.appendChild(el("p", "volume-meta", meta));
+        var metaEl = el("p", "volume-meta", volumeMeta(book));
+        main.appendChild(metaEl);
         row.appendChild(main);
 
+        var bar = null;
         if (book.percent > 0) {
-          row.appendChild(progressBar(book.percent));
+          bar = progressBar(book.percent);
+          row.appendChild(bar);
         }
+
+        // 已读标记也是行内的独立按钮，点了不会进阅读器。
+        var act = el("span", "volume-action" + (book.read ? " is-read" : ""), book.read ? "标为未读" : "标为已读");
+        act.setAttribute("role", "button");
+        act.addEventListener("click", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleBookRead(book, act, metaEl, bar);
+        });
+        row.appendChild(act);
+
         row.addEventListener("click", function () {
           location.href = "./reader.html?book=" + book.id;
         });
@@ -146,24 +226,36 @@
   $("detail-back").addEventListener("click", function (e) {
     e.preventDefault();
     $("detail-section").hidden = true;
+    // 详情里改过已读状态时，书架上的统计需要刷新。
+    if (shelf.stale) loadShelf(false);
   });
 
   var PAGE_SIZE = 60;
-  var shelf = { q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0, library: 0, libs: [] };
+  var shelf = {
+    q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0,
+    library: 0, libs: [], favorite: false, stale: false
+  };
 
-  // 多库时在搜索框下面给出「全部库 / 各库」筛选条。
+  // 顶部筛选条：库筛选（两个库以上才显示）与收藏筛选。
   function renderChips() {
     var box = $("chips");
     box.textContent = "";
-    if (shelf.libs.length < 2) {
-      box.hidden = true;
-      return;
+    if (shelf.libs.length >= 2) {
+      box.appendChild(chipButton("全部库", 0));
+      shelf.libs.forEach(function (lib) {
+        box.appendChild(chipButton(lib.name, lib.id));
+      });
     }
-    box.hidden = false;
-    box.appendChild(chipButton("全部库", 0));
-    shelf.libs.forEach(function (lib) {
-      box.appendChild(chipButton(lib.name, lib.id));
+    var fav = el("button", "chip" + (shelf.favorite ? " is-on" : ""),
+      shelf.favorite ? "★ 收藏" : "☆ 收藏");
+    fav.type = "button";
+    fav.addEventListener("click", function () {
+      shelf.favorite = !shelf.favorite;
+      renderChips();
+      loadShelf(false);
     });
+    box.appendChild(fav);
+    box.hidden = false;
   }
 
   function chipButton(text, libraryID) {
@@ -206,6 +298,7 @@
       offset: String(append ? shelf.offset : 0)
     });
     if (shelf.library) params.set("library", String(shelf.library));
+    if (shelf.favorite) params.set("favorite", "1");
 
     try {
       var res = await fetch("api/shelf?" + params.toString(), { cache: "no-store" });
@@ -215,8 +308,9 @@
 
       if (!append) {
         shelf.offset = 0;
-        // 继续阅读是跨库的，按库筛选时先不展示，免得混进别的库。
-        renderContinue(shelf.library ? [] : (data.continue || []));
+        shelf.stale = false;
+        // 继续阅读是跨库的，筛选时先不展示，免得混进不该出现的内容。
+        renderContinue(shelf.library || shelf.favorite ? [] : (data.continue || []));
         renderSeries(items, false);
       } else {
         renderSeries(items, true);

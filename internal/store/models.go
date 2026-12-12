@@ -19,6 +19,7 @@ type Series struct {
 	SortTitle   string
 	Writer      string
 	CoverBookID *int64
+	Favorite    bool
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }

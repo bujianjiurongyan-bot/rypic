@@ -69,6 +69,8 @@ func New(version string, opts Options) *Server {
 	mux.HandleFunc("GET /api/series/hidden", s.handleHiddenSeries)
 	mux.HandleFunc("GET /api/series/{id}", s.handleSeriesDetail)
 	mux.HandleFunc("POST /api/series/{id}/hidden", s.handleSetSeriesHidden)
+	mux.HandleFunc("POST /api/series/{id}/favorite", s.handleSetSeriesFavorite)
+	mux.HandleFunc("POST /api/books/{id}/read", s.handleSetBookRead)
 	mux.HandleFunc("GET /api/cache", s.handleCacheStats)
 	mux.HandleFunc("POST /api/cache/clear", s.handleClearCache)
 	mux.HandleFunc("GET /api/books/{id}", s.handleBookDetail)

@@ -29,6 +29,7 @@ type seriesView struct {
 	Writer      string     `json:"writer"`
 	BookCount   int        `json:"book_count"`
 	ReadCount   int        `json:"read_count"`
+	Favorite    bool       `json:"favorite"`
 	LastReadAt  *time.Time `json:"last_read_at"`
 	CoverBookID *int64     `json:"cover_book_id"`
 	Cover       string     `json:"cover"`
@@ -46,6 +47,7 @@ type bookView struct {
 	PDFMode   string    `json:"pdf_mode"`
 	Page      int       `json:"page"`
 	Percent   float64   `json:"percent"`
+	Read      bool      `json:"read"`
 	AddedAt   time.Time `json:"added_at"`
 	Cover     string    `json:"cover"`
 	Direction string    `json:"direction,omitempty"`
@@ -100,6 +102,7 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 		LibraryID: libraryID,
 		Keyword:   keyword,
 		Sort:      sortBy,
+		OnlyFav:   r.URL.Query().Get("favorite") == "1",
 		Limit:     limit,
 		Offset:    offset,
 	})
@@ -112,7 +115,7 @@ func (s *Server) handleShelf(w http.ResponseWriter, r *http.Request) {
 	for _, item := range series {
 		v := seriesView{
 			ID: item.ID, Title: item.Title, Writer: item.Writer,
-			BookCount: item.BookCount, ReadCount: item.ReadBookCount,
+			BookCount: item.BookCount, ReadCount: item.ReadBookCount, Favorite: item.Favorite,
 			LastReadAt: item.LastReadAt, CoverBookID: item.CoverBookID,
 			LibraryID: item.LibraryID, LibraryName: item.LibraryName,
 		}
@@ -153,6 +156,31 @@ func (s *Server) handleSetSeriesHidden(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.opts.DB.HideSeries(r.Context(), id, payload.Hidden); err != nil {
+		writeError(w, libraryErrorStatus(err), err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSetSeriesFavorite 收藏 / 取消收藏（只改标记，不动原始文件）。
+func (s *Server) handleSetSeriesFavorite(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "系列 ID 无效")
+		return
+	}
+	var payload struct {
+		Favorite bool `json:"favorite"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if err := s.opts.DB.SetSeriesFavorite(r.Context(), id, payload.Favorite); err != nil {
 		writeError(w, libraryErrorStatus(err), err.Error())
 		return
 	}
@@ -216,7 +244,7 @@ func (s *Server) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
 		views = append(views, bookView{
 			ID: b.ID, SeriesID: b.SeriesID, Title: b.Title, Volume: b.Volume,
 			Format: b.Format, PageCount: b.PageCount, PDFMode: b.PDFMode,
-			Page: b.Page, Percent: b.Percent, AddedAt: b.AddedAt,
+			Page: b.Page, Percent: b.Percent, Read: isRead(b.Percent), AddedAt: b.AddedAt,
 			Cover: coverURL(b.ID),
 		})
 	}
@@ -224,9 +252,15 @@ func (s *Server) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
 		"series": map[string]any{
 			"id": series.ID, "library_id": series.LibraryID,
 			"title": series.Title, "writer": series.Writer,
+			"favorite": series.Favorite,
 		},
 		"books": views,
 	})
+}
+
+// isRead 统一「读完」的判定口径：进度到了 99% 以上就算这一卷读完了。
+func isRead(percent float64) bool {
+	return percent >= 0.99
 }
 
 // handleBookDetail 返回单卷信息与进度。
@@ -255,7 +289,7 @@ func (s *Server) handleBookDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, bookView{
 		ID: book.ID, SeriesID: book.SeriesID, Title: book.Title, Volume: book.Volume,
 		Format: book.Format, PageCount: book.PageCount, PDFMode: book.PDFMode,
-		Page: page, Percent: percent, AddedAt: book.AddedAt,
+		Page: page, Percent: percent, Read: isRead(percent), AddedAt: book.AddedAt,
 		Cover: coverURL(book.ID), Direction: s.bookDirection(r, book.ID),
 		Mode: s.bookMode(r, book.ID),
 	})

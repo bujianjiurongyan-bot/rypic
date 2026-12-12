@@ -34,8 +34,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取结构版本失败: %v", err)
 	}
-	if v != 3 {
-		t.Fatalf("结构版本 = %d，期望 3", v)
+	if v != 4 {
+		t.Fatalf("结构版本 = %d，期望 4", v)
 	}
 
 	// 表齐全性：缺表会让后续 SELECT 报 no such table。
@@ -57,8 +57,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 		t.Fatalf("二次打开失败: %v", err)
 	}
 	defer func() { _ = s2.Close() }()
-	if v, _ := s2.SchemaVersion(ctx); v != 3 {
-		t.Fatalf("二次打开结构版本 = %d，期望 3", v)
+	if v, _ := s2.SchemaVersion(ctx); v != 4 {
+		t.Fatalf("二次打开结构版本 = %d，期望 4", v)
 	}
 }
 
@@ -241,12 +241,24 @@ func TestPagesProgressAndCascade(t *testing.T) {
 		t.Fatalf("进度未更新或未裁剪: %+v", p)
 	}
 
+	// 读到一半的卷会出现在「继续阅读」；进度被推到 100% 后应当消失。
+	if err := s.SaveProgress(ctx, book.ID, 2, 0.66); err != nil {
+		t.Fatalf("保存半程进度失败: %v", err)
+	}
 	reading, err := s.ListContinueReading(ctx, 5)
 	if err != nil || len(reading) != 1 {
 		t.Fatalf("继续阅读异常: %v %d", err, len(reading))
 	}
 	if reading[0].BookID != book.ID || reading[0].SeriesTitle != "作品" {
 		t.Fatalf("继续阅读内容错误: %+v", reading[0])
+	}
+
+	// 读完的卷不该再占着「继续阅读」。
+	if err := s.SaveProgress(ctx, book.ID, 3, 1); err != nil {
+		t.Fatalf("保存读完进度失败: %v", err)
+	}
+	if left, err := s.ListContinueReading(ctx, 5); err != nil || len(left) != 0 {
+		t.Fatalf("读完仍出现在继续阅读: %v %d", err, len(left))
 	}
 
 	// 删除库应级联清空系列、卷、页、进度。
@@ -348,8 +360,8 @@ func TestMigrateFromV1(t *testing.T) {
 	defer func() { _ = s.Close() }()
 
 	ctx := context.Background()
-	if v, _ := s.SchemaVersion(ctx); v != 3 {
-		t.Fatalf("升级后版本 = %d，期望 3", v)
+	if v, _ := s.SchemaVersion(ctx); v != 4 {
+		t.Fatalf("升级后版本 = %d，期望 4", v)
 	}
 	// hidden 列可用即说明 ALTER 成功。
 	if err := s.HideSeries(ctx, 1, true); !errors.Is(err, ErrNotFound) {
@@ -505,5 +517,68 @@ func TestScanFailures(t *testing.T) {
 	}
 	if n, _ := s.CountScanFailures(ctx, lib.ID); n != 0 {
 		t.Fatalf("级联删除后失败数 = %d，期望 0", n)
+	}
+}
+
+func TestSeriesFavoriteAndBookRead(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, err := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	if err != nil {
+		t.Fatalf("创建库失败: %v", err)
+	}
+	series, err := s.UpsertSeries(ctx, lib.ID, "作品A", "作品a", "")
+	if err != nil {
+		t.Fatalf("写入系列失败: %v", err)
+	}
+	if series.Favorite {
+		t.Fatal("新系列不应默认收藏")
+	}
+
+	// 收藏后可被「只看收藏」筛出来。
+	if err := s.SetSeriesFavorite(ctx, series.ID, true); err != nil {
+		t.Fatalf("收藏失败: %v", err)
+	}
+	got, err := s.GetSeries(ctx, series.ID)
+	if err != nil || !got.Favorite {
+		t.Fatalf("收藏状态未保存: %v %+v", err, got)
+	}
+	list, total, err := s.ListShelf(ctx, ShelfQuery{OnlyFav: true})
+	if err != nil || total != 1 || len(list) != 1 || !list[0].Favorite {
+		t.Fatalf("收藏筛选异常: %v total=%d list=%+v", err, total, list)
+	}
+	if err := s.SetSeriesFavorite(ctx, series.ID, false); err != nil {
+		t.Fatalf("取消收藏失败: %v", err)
+	}
+	if _, total, _ := s.ListShelf(ctx, ShelfQuery{OnlyFav: true}); total != 0 {
+		t.Fatalf("取消收藏后仍有 %d 个", total)
+	}
+	if err := s.SetSeriesFavorite(ctx, 99999, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("收藏不存在的系列应返回 ErrNotFound，实际 %v", err)
+	}
+
+	// 标记已读 = 进度推到最后一页，书架上的已读卷数随之变化。
+	book, err := s.UpsertBook(ctx, Book{SeriesID: series.ID, Path: "/vol2/comics/作品A/01", Format: "images", PageCount: 5})
+	if err != nil {
+		t.Fatalf("写入卷失败: %v", err)
+	}
+	if err := s.SetBookRead(ctx, book.ID, true); err != nil {
+		t.Fatalf("标记已读失败: %v", err)
+	}
+	p, err := s.GetProgress(ctx, book.ID)
+	if err != nil || p.Page != 5 || p.Percent != 1 {
+		t.Fatalf("已读进度不对: %v %+v", err, p)
+	}
+	list, _, err = s.ListShelf(ctx, ShelfQuery{})
+	if err != nil || len(list) != 1 || list[0].ReadBookCount != 1 {
+		t.Fatalf("已读计数异常: %v %+v", err, list)
+	}
+	if err := s.SetBookRead(ctx, book.ID, false); err != nil {
+		t.Fatalf("标记未读失败: %v", err)
+	}
+	if _, err := s.GetProgress(ctx, book.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("标记未读后应无进度，实际 %v", err)
+	}
+	if err := s.SetBookRead(ctx, 99999, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("标记不存在的卷应返回 ErrNotFound，实际 %v", err)
 	}
 }

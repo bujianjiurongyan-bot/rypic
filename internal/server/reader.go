@@ -151,6 +151,31 @@ func (s *Server) handleSaveProgress(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleSetBookRead 标记整卷已读 / 未读；已读等价于把进度推到最后一页。
+func (s *Server) handleSetBookRead(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库未就绪")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "卷 ID 无效")
+		return
+	}
+	var payload struct {
+		Read bool `json:"read"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if err := s.opts.DB.SetBookRead(r.Context(), id, payload.Read); err != nil {
+		writeError(w, libraryErrorStatus(err), err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleSetDirection 保存某本书的阅读方向。
 func (s *Server) handleSetDirection(w http.ResponseWriter, r *http.Request) {
 	if s.opts.DB == nil {

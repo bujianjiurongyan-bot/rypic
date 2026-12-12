@@ -109,3 +109,71 @@ func TestBookMode(t *testing.T) {
 		t.Fatalf("切回后模式 = %q，期望 single", view.Mode)
 	}
 }
+
+func TestFavoriteAndReadAPI(t *testing.T) {
+	srv, _, book := newReaderServer(t)
+	seriesPath := "/api/series/" + itoa(book.SeriesID) + "/favorite"
+
+	// 收藏：204，书架与详情都能看到标记。
+	if rec := do(t, srv, http.MethodPost, seriesPath, `{"favorite":true}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("收藏状态码 = %d，期望 204：%s", rec.Code, rec.Body.String())
+	}
+	var shelf struct {
+		Series []seriesView `json:"series"`
+		Total  int          `json:"total"`
+	}
+	rec := do(t, srv, http.MethodGet, "/api/shelf?favorite=1", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &shelf); err != nil {
+		t.Fatalf("解析收藏书架失败: %v", err)
+	}
+	if shelf.Total != 1 || !shelf.Series[0].Favorite {
+		t.Fatalf("收藏筛选异常: %+v", shelf)
+	}
+	var detail struct {
+		Series struct {
+			Favorite bool `json:"favorite"`
+		} `json:"series"`
+	}
+	rec = do(t, srv, http.MethodGet, "/api/series/"+itoa(book.SeriesID), "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("解析系列详情失败: %v", err)
+	}
+	if !detail.Series.Favorite {
+		t.Fatal("系列详情未返回收藏状态")
+	}
+
+	// 取消收藏后筛选为空。
+	if rec := do(t, srv, http.MethodPost, seriesPath, `{"favorite":false}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("取消收藏状态码 = %d，期望 204", rec.Code)
+	}
+	rec = do(t, srv, http.MethodGet, "/api/shelf?favorite=1", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &shelf); err != nil || shelf.Total != 0 {
+		t.Fatalf("取消收藏后仍有结果: %v %+v", err, shelf)
+	}
+
+	// 标记已读：进度推到最后一页，详情里 read=true。
+	readPath := "/api/books/" + itoa(book.ID) + "/read"
+	if rec := do(t, srv, http.MethodPost, readPath, `{"read":true}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("标记已读状态码 = %d，期望 204：%s", rec.Code, rec.Body.String())
+	}
+	view := bookViewOf(t, srv, book.ID)
+	if !view.Read || view.Page != view.PageCount || view.Percent < 0.99 {
+		t.Fatalf("已读状态不对: %+v", view)
+	}
+
+	// 标记未读：进度被清掉。
+	if rec := do(t, srv, http.MethodPost, readPath, `{"read":false}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("标记未读状态码 = %d，期望 204", rec.Code)
+	}
+	if view := bookViewOf(t, srv, book.ID); view.Read || view.Page != 0 {
+		t.Fatalf("未读状态不对: %+v", view)
+	}
+
+	// 不存在的 ID 返回 404。
+	if rec := do(t, srv, http.MethodPost, "/api/series/99999/favorite", `{"favorite":true}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("收藏不存在的系列 = %d，期望 404", rec.Code)
+	}
+	if rec := do(t, srv, http.MethodPost, "/api/books/99999/read", `{"read":true}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("标记不存在的卷 = %d，期望 404", rec.Code)
+	}
+}

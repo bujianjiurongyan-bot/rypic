@@ -30,6 +30,39 @@ func (s *Store) SaveProgress(ctx context.Context, bookID int64, page int, percen
 	return nil
 }
 
+// SetBookRead 把整卷标记为已读（进度置为最后一页、100%）或未读（清除进度）。
+// 「已读」复用进度表表达：percent >= 0.99 视为读完，翻到最后一页会自动满足。
+func (s *Store) SetBookRead(ctx context.Context, bookID int64, read bool) error {
+	if !read {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM progress WHERE book_id = ?`, bookID); err != nil {
+			return fmt.Errorf("store: 清除进度失败: %w", err)
+		}
+		// 本来就没进度时也要确认这本书存在，避免把不存在的 ID 当成功。
+		var exists int
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM book WHERE id = ?`, bookID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("store: 查询卷失败: %w", err)
+		}
+		return nil
+	}
+
+	var pageCount int
+	err := s.db.QueryRowContext(ctx, `SELECT page_count FROM book WHERE id = ?`, bookID).Scan(&pageCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("store: 查询卷失败: %w", err)
+	}
+	if pageCount < 1 {
+		pageCount = 1
+	}
+	return s.SaveProgress(ctx, bookID, pageCount, 1)
+}
+
 // GetProgress 读取某本书的进度，未读时返回 ErrNotFound。
 func (s *Store) GetProgress(ctx context.Context, bookID int64) (*Progress, error) {
 	var (
@@ -59,6 +92,7 @@ func (s *Store) ListContinueReading(ctx context.Context, limit int) ([]ContinueR
 		FROM progress p
 		JOIN book b ON b.id = p.book_id
 		JOIN series s ON s.id = b.series_id
+		WHERE p.percent < 0.99
 		ORDER BY p.updated_at DESC
 		LIMIT ?`, limit)
 	if err != nil {
