@@ -34,8 +34,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取结构版本失败: %v", err)
 	}
-	if v != 4 {
-		t.Fatalf("结构版本 = %d，期望 4", v)
+	if v != 5 {
+		t.Fatalf("结构版本 = %d，期望 5", v)
 	}
 
 	// 表齐全性：缺表会让后续 SELECT 报 no such table。
@@ -57,8 +57,8 @@ func TestOpenMigrateAndReopen(t *testing.T) {
 		t.Fatalf("二次打开失败: %v", err)
 	}
 	defer func() { _ = s2.Close() }()
-	if v, _ := s2.SchemaVersion(ctx); v != 4 {
-		t.Fatalf("二次打开结构版本 = %d，期望 4", v)
+	if v, _ := s2.SchemaVersion(ctx); v != 5 {
+		t.Fatalf("二次打开结构版本 = %d，期望 5", v)
 	}
 }
 
@@ -360,8 +360,8 @@ func TestMigrateFromV1(t *testing.T) {
 	defer func() { _ = s.Close() }()
 
 	ctx := context.Background()
-	if v, _ := s.SchemaVersion(ctx); v != 4 {
-		t.Fatalf("升级后版本 = %d，期望 4", v)
+	if v, _ := s.SchemaVersion(ctx); v != 5 {
+		t.Fatalf("升级后版本 = %d，期望 5", v)
 	}
 	// hidden 列可用即说明 ALTER 成功。
 	if err := s.HideSeries(ctx, 1, true); !errors.Is(err, ErrNotFound) {
@@ -580,5 +580,63 @@ func TestSeriesFavoriteAndBookRead(t *testing.T) {
 	}
 	if err := s.SetBookRead(ctx, 99999, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("标记不存在的卷应返回 ErrNotFound，实际 %v", err)
+	}
+}
+
+func TestListShelfTitleSortPinyin(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, err := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	if err != nil {
+		t.Fatalf("创建库失败: %v", err)
+	}
+	titles := []string{"张三", "李四", "阿呆", "B 组", "2 卷", "10 卷"}
+	for _, title := range titles {
+		if _, err := s.UpsertSeries(ctx, lib.ID, title, naming.Normalize(title), ""); err != nil {
+			t.Fatalf("写入系列失败: %v", err)
+		}
+	}
+	list, _, err := s.ListShelf(ctx, ShelfQuery{Sort: "title"})
+	if err != nil {
+		t.Fatalf("查询书架失败: %v", err)
+	}
+	want := []string{"2 卷", "10 卷", "B 组", "阿呆", "李四", "张三"}
+	if len(list) != len(want) {
+		t.Fatalf("标题排序数量 = %d，期望 %d", len(list), len(want))
+	}
+	for i := range want {
+		if list[i].Title != want[i] {
+			got := make([]string, 0, len(list))
+			for _, item := range list {
+				got = append(got, item.Title)
+			}
+			t.Fatalf("标题排序 = %v，期望 %v", got, want)
+		}
+	}
+}
+
+func TestBackfillSortKeys(t *testing.T) {
+	s, ctx := newTestStore(t)
+	lib, err := s.CreateLibrary(ctx, "漫画", "/vol2/comics")
+	if err != nil {
+		t.Fatalf("创建库失败: %v", err)
+	}
+	series, err := s.UpsertSeries(ctx, lib.ID, "张三", "张三", "")
+	if err != nil {
+		t.Fatalf("写入系列失败: %v", err)
+	}
+	// 模拟旧版本数据：列存在但键是空的。
+	if _, err := s.db.ExecContext(ctx, `UPDATE series SET sort_key = ''`); err != nil {
+		t.Fatalf("清空排序键失败: %v", err)
+	}
+	if err := s.backfillSortKeys(ctx); err != nil {
+		t.Fatalf("回填排序键失败: %v", err)
+	}
+	var key string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT sort_key FROM series WHERE id = ?`, series.ID).Scan(&key); err != nil {
+		t.Fatalf("读取排序键失败: %v", err)
+	}
+	if key != naming.SortKey("张三") {
+		t.Fatalf("回填结果 = %q，期望 %q", key, naming.SortKey("张三"))
 	}
 }

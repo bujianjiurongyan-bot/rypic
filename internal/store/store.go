@@ -71,6 +71,11 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// 新增的拼音排序键对存量系列是空的，启动时补一次。
+	if err := s.backfillSortKeys(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 

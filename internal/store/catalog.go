@@ -16,18 +16,63 @@ func (s *Store) UpsertSeries(ctx context.Context, libraryID int64, title, sortTi
 	now := unix(time.Now())
 	var id int64
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO series (library_id, title, sort_title, writer, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO series (library_id, title, sort_title, sort_key, writer, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (library_id, sort_title) DO UPDATE SET
 			title      = excluded.title,
+			sort_key   = excluded.sort_key,
 			writer     = CASE WHEN excluded.writer <> '' THEN excluded.writer ELSE series.writer END,
 			updated_at = excluded.updated_at
 		RETURNING id`,
-		libraryID, title, sortTitle, writer, now, now).Scan(&id)
+		libraryID, title, sortTitle, naming.SortKey(title), writer, now, now).Scan(&id)
 	if err != nil {
 		return nil, fmt.Errorf("store: 写入系列失败: %w", err)
 	}
 	return s.GetSeries(ctx, id)
+}
+
+// backfillSortKeys 给旧数据补上拼音排序键：sort_key 是后续版本新增的列，
+// 升级前的系列读出来是空串，这里一次性补齐（数量通常很小）。
+func (s *Store) backfillSortKeys(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, title FROM series WHERE sort_key = ''`)
+	if err != nil {
+		return fmt.Errorf("store: 查询待补排序键失败: %w", err)
+	}
+	type pending struct {
+		id    int64
+		title string
+	}
+	var items []pending
+	for rows.Next() {
+		var it pending
+		if err := rows.Scan(&it.id, &it.title); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("store: 读取待补排序键失败: %w", err)
+		}
+		items = append(items, it)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("store: 读取待补排序键失败: %w", err)
+	}
+	if len(items) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: 补排序键失败: %w", err)
+	}
+	for _, it := range items {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE series SET sort_key = ? WHERE id = ?`, naming.SortKey(it.title), it.id); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("store: 补排序键失败: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: 补排序键失败: %w", err)
+	}
+	return nil
 }
 
 // GetSeries 按 ID 查询系列。
@@ -165,7 +210,8 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 	order := "COALESCE(MAX(p.updated_at), s.updated_at) DESC, s.id DESC"
 	switch q.Sort {
 	case "title":
-		order = "s.sort_title ASC, s.id ASC"
+		// 按拼音排序键排，汉字多的标题才不会乱序；sort_title 仍负责归并。
+		order = "CASE WHEN s.sort_key = '' THEN s.sort_title ELSE s.sort_key END ASC, s.id ASC"
 	case "added":
 		order = "s.created_at DESC, s.id DESC"
 	}
