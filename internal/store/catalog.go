@@ -80,14 +80,13 @@ func (s *Store) GetSeries(ctx context.Context, id int64) (*Series, error) {
 	var (
 		item                 Series
 		coverID              sql.NullInt64
-		favorite             int
 		createdAt, updatedAt int64
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, library_id, title, sort_title, writer, cover_book_id, favorite, created_at, updated_at
+		SELECT id, library_id, title, sort_title, writer, cover_book_id, created_at, updated_at
 		FROM series WHERE id = ?`, id).
 		Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer, &coverID,
-			&favorite, &createdAt, &updatedAt)
+			&createdAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -95,32 +94,10 @@ func (s *Store) GetSeries(ctx context.Context, id int64) (*Series, error) {
 		return nil, fmt.Errorf("store: 查询系列失败: %w", err)
 	}
 	item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)
-	item.Favorite = favorite != 0
 	if coverID.Valid {
 		item.CoverBookID = &coverID.Int64
 	}
 	return &item, nil
-}
-
-// SetSeriesFavorite 设置系列是否收藏；只改标记，不动原始文件。
-func (s *Store) SetSeriesFavorite(ctx context.Context, id int64, favorite bool) error {
-	flag := 0
-	if favorite {
-		flag = 1
-	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE series SET favorite = ?, updated_at = ? WHERE id = ?`, flag, unix(time.Now()), id)
-	if err != nil {
-		return fmt.Errorf("store: 更新收藏失败: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: 更新收藏失败: %w", err)
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // SeriesSummary 是书架一行：系列信息 + 卷数与整体进度。
@@ -191,7 +168,6 @@ type ShelfQuery struct {
 	LibraryID int64
 	Keyword   string
 	Sort      string // recent（默认）/ title / added
-	OnlyFav   bool   // 只看收藏
 	Limit     int
 	Offset    int
 }
@@ -218,9 +194,6 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 
 	where := "WHERE (? = 0 OR s.library_id = ?) AND s.hidden = 0"
 	args := []any{q.LibraryID, q.LibraryID}
-	if q.OnlyFav {
-		where += " AND s.favorite = 1"
-	}
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		// 标题按归一化结果匹配（全角转半角、小写），作者按小写匹配。
 		where += " AND (s.sort_title LIKE ? OR LOWER(s.writer) LIKE ?)"
@@ -239,7 +212,7 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 		       COALESCE(s.cover_book_id,
 		                (SELECT b2.id FROM book b2 WHERE b2.series_id = s.id
 		                 ORDER BY b2.volume, b2.id LIMIT 1)) AS cover_id,
-		       s.created_at, s.updated_at, s.favorite,
+		       s.created_at, s.updated_at,
 		       COUNT(b.id) AS book_count,
 		       COALESCE(SUM(CASE WHEN p.percent >= 0.99 THEN 1 ELSE 0 END), 0) AS read_count,
 		       MAX(p.updated_at) AS last_read_at,
@@ -263,16 +236,14 @@ func (s *Store) ListShelf(ctx context.Context, q ShelfQuery) ([]SeriesSummary, i
 			item                 SeriesSummary
 			coverID              sql.NullInt64
 			lastAt               sql.NullInt64
-			favorite             int
 			createdAt, updatedAt int64
 		)
 		if err := rows.Scan(&item.ID, &item.LibraryID, &item.Title, &item.SortTitle, &item.Writer,
-			&coverID, &createdAt, &updatedAt, &favorite,
+			&coverID, &createdAt, &updatedAt,
 			&item.BookCount, &item.ReadBookCount, &lastAt, &item.LibraryName); err != nil {
 			return nil, 0, fmt.Errorf("store: 读取书架失败: %w", err)
 		}
 		item.CreatedAt, item.UpdatedAt = ts(createdAt), ts(updatedAt)
-		item.Favorite = favorite != 0
 		if coverID.Valid {
 			item.CoverBookID = &coverID.Int64
 		}

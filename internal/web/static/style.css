@@ -390,26 +390,6 @@ dd {
   position: relative;
 }
 
-/* 卡片右上角操作：收藏（★）与移出书架（✕），点它们不进入系列。 */
-.card-act {
-  position: absolute;
-  top: 6px;
-  width: 30px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: rgba(21, 23, 28, 0.62);
-  color: var(--muted);
-  font-size: 15px;
-  line-height: 1;
-}
-
-.star { right: 6px; }
-
-.star.is-on { color: var(--accent); }
-
 .series-card .cover { aspect-ratio: 3 / 4; width: 100%; }
 
 .series-title {
@@ -557,7 +537,7 @@ dd {
   font-family: inherit;
 }
 
-/* 多库 / 收藏筛选条：可以横向滑动，按钮高度够手指点。 */
+/* 多库筛选条：可以横向滑动，按钮高度够手指点。 */
 .chips {
   display: flex;
   gap: 8px;

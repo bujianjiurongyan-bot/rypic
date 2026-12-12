@@ -189,7 +189,7 @@ func TestShelfLibraryFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建库失败: %v", err)
 	}
-	// 两个库里放同名系列，模拟重复收藏。
+	// 两个库里放同名系列，验证同名的库间隔离。
 	for _, lib := range []*store.Library{libA, libB} {
 		if _, err := st.UpsertSeries(ctx, lib.ID, "海贼王", "海贼王", ""); err != nil {
 			t.Fatalf("写入系列失败: %v", err)

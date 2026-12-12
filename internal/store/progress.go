@@ -37,24 +37,16 @@ func (s *Store) SaveProgress(ctx context.Context, bookID int64, page int, percen
 
 // archiveSeriesIfAllRead 在系列的全部卷都读完后把系列从书架移出（hidden=1）。
 // 单卷系列因此会在标为已读的瞬间归档；多卷系列要等最后一卷也读完。
-// 收藏过的系列不归档：收藏就是「留着」的意思，读完也该留在书架上。
 // 返回是否真的归档了，方便调用方给出准确提示。
 func (s *Store) archiveSeriesIfAllRead(ctx context.Context, bookID int64) (bool, error) {
-	var (
-		seriesID int64
-		favorite bool
-	)
+	var seriesID int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT s.id, s.favorite FROM book b JOIN series s ON s.id = b.series_id WHERE b.id = ?`,
-		bookID).Scan(&seriesID, &favorite)
+		`SELECT series_id FROM book WHERE id = ?`, bookID).Scan(&seriesID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("store: 查询卷所属系列失败: %w", err)
-	}
-	if favorite {
-		return false, nil
 	}
 	var unread int
 	err = s.db.QueryRowContext(ctx, `

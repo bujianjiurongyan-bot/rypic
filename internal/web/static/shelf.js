@@ -72,17 +72,6 @@
       card.type = "button";
       card.appendChild(coverBox(item.cover));
 
-      // 卡片右上角只保留收藏；移出书架统一由「已读」触发（读完自动归档）。
-      var star = el("span", "card-act star" + (item.favorite ? " is-on" : ""), item.favorite ? "★" : "☆");
-      star.setAttribute("role", "button");
-      star.setAttribute("aria-label", item.favorite ? "取消收藏" : "收藏");
-      star.addEventListener("click", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleFavorite(item, star, card);
-      });
-      card.appendChild(star);
-
       card.appendChild(el("p", "series-title", item.title));
       var meta = item.book_count + " 卷";
       if (item.read_count) meta += " · 已读 " + item.read_count;
@@ -94,45 +83,6 @@
       card.addEventListener("click", function () { openSeries(item.id); });
       grid.appendChild(card);
     });
-  }
-
-  // paintFavorite 只负责把星星画成目标状态。
-  function paintFavorite(star, on) {
-    star.textContent = on ? "★" : "☆";
-    star.classList.toggle("is-on", on);
-    star.setAttribute("aria-label", on ? "取消收藏" : "收藏");
-  }
-
-  // toggleFavorite 先改界面再发请求：NAS 往返慢，不能让用户等进度条似的等它。
-  // 请求失败或用户连点时，用序号只接受最后一次的结果。
-  // 未完成的写入放进 favWrite，切换筛选时先等它们落地，避免查不到刚收藏的系列。
-  function toggleFavorite(item, star, card) {
-    var next = !item.favorite;
-    item.favorite = next;
-    paintFavorite(star, next);
-    // 在「只看收藏」里取消收藏，卡片应当立刻消失。
-    if (shelf.favorite && !next) card.remove();
-
-    var seq = (item.favSeq || 0) + 1;
-    item.favSeq = seq;
-    var p = fetch("api/series/" + item.id + "/favorite", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ favorite: next })
-    }).then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
-    }).catch(function (err) {
-      if (item.favSeq !== seq) return;
-      item.favorite = !next;
-      paintFavorite(star, !next);
-      $("shelf-hint").textContent = "收藏失败：" + err.message;
-      // 刚才从筛选结果里移掉的卡片要补回来。
-      if (shelf.favorite && !next) loadShelf(false);
-    }).finally(function () {
-      var i = favWrite.indexOf(p);
-      if (i >= 0) favWrite.splice(i, 1);
-    });
-    favWrite.push(p);
   }
 
   // volumeMeta 生成卷行副标题：格式、页数、读过或已读。
@@ -230,11 +180,7 @@
           e.stopPropagation();
           var ok = await toggleBookRead(book, act, metaEl, bar);
           if (!ok || !books.every(function (b) { return b.read; })) return;
-          // 全部卷读完时服务端会把系列归档（收藏的除外），这里同步界面。
-          if (data.series.favorite) {
-            $("shelf-hint").textContent = "《" + data.series.title + "》已读完，收藏的系列会留在书架";
-            return;
-          }
+          // 全部卷读完时服务端已把系列归档，这里同步界面。
           $("detail-section").hidden = true;
           await loadShelf(false);
           // 刷新会重写提示，读完的说明放在刷新之后，用户才看得到。
@@ -270,31 +216,23 @@
   });
 
   var PAGE_SIZE = 60;
-  var favWrite = [];
   var shelf = {
     q: "", sort: "recent", offset: 0, total: 0, loading: false, detailId: 0,
-    library: 0, libs: [], favorite: false, stale: false, reloadPending: false
+    library: 0, libs: [], stale: false, reloadPending: false
   };
 
-  // 顶部筛选条：库筛选（两个库以上才显示）与收藏筛选。
+  // 顶部筛选条：库里有两个库以上才显示，用来按库筛选。
   function renderChips() {
     var box = $("chips");
     box.textContent = "";
-    if (shelf.libs.length >= 2) {
-      box.appendChild(chipButton("全部库", 0));
-      shelf.libs.forEach(function (lib) {
-        box.appendChild(chipButton(lib.name, lib.id));
-      });
+    if (shelf.libs.length < 2) {
+      box.hidden = true;
+      return;
     }
-    var fav = el("button", "chip" + (shelf.favorite ? " is-on" : ""),
-      shelf.favorite ? "★ 收藏" : "☆ 收藏");
-    fav.type = "button";
-    fav.addEventListener("click", function () {
-      shelf.favorite = !shelf.favorite;
-      renderChips();
-      loadShelf(false);
+    box.appendChild(chipButton("全部库", 0));
+    shelf.libs.forEach(function (lib) {
+      box.appendChild(chipButton(lib.name, lib.id));
     });
-    box.appendChild(fav);
     box.hidden = false;
   }
 
@@ -325,7 +263,7 @@
   }
 
   async function loadShelf(append) {
-    // 正在加载时再点筛选（比如刚点完收藏马上切到「收藏」）不能丢，记下来重新查。
+    // 正在加载时又切了筛选，不能把这次请求丢掉，记下来等当前这轮结束再查一次。
     if (shelf.loading) {
       shelf.reloadPending = true;
       return;
@@ -342,12 +280,8 @@
       offset: String(append ? shelf.offset : 0)
     });
     if (shelf.library) params.set("library", String(shelf.library));
-    if (shelf.favorite) params.set("favorite", "1");
 
     try {
-      // 收藏是「先改界面、后台保存」，查询前必须等写入落地，
-      // 否则刚收藏的系列在「收藏」筛选里会查不到。
-      if (favWrite.length) await Promise.all(favWrite);
       var res = await fetch("api/shelf?" + params.toString(), { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       var data = await res.json();
@@ -356,8 +290,8 @@
       if (!append) {
         shelf.offset = 0;
         shelf.stale = false;
-        // 继续阅读是跨库的，筛选时先不展示，免得混进不该出现的内容。
-        renderContinue(shelf.library || shelf.favorite ? [] : (data.continue || []));
+        // 继续阅读是跨库的，按库筛选时先不展示，免得混进别的库的内容。
+        renderContinue(shelf.library ? [] : (data.continue || []));
         renderSeries(items, false);
       } else {
         renderSeries(items, true);

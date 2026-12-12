@@ -417,7 +417,7 @@
       if (!res.ok) throw new Error("HTTP " + res.status);
       btn.textContent = "已读";
       showTip("已标为已读");
-      // 回书架才能看到它已经移出去（收藏的系列会留下）。
+      // 回书架才能看到它已经移出去。
       setTimeout(function () { location.href = "./"; }, 500);
     } catch (err) {
       state.markedRead = false;
