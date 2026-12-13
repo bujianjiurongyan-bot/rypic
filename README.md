@@ -13,7 +13,7 @@
 
 ## 当前状态
 
-**v1.0.0，上架收尾**：M0–M3 完成，真机覆盖安装、打开、停启、网关身份均验收通过；开发者证书已申请，`rypic.fpk` 已完成签名打包，四张 1920×1080 商店截图与介绍文案也已就绪，剩余审核说明与提交上架（见 [规划](docs/规划.md) 第 11 节）。
+**v1.0.0，上架收尾**：M0–M3 完成，真机覆盖安装、打开、停启、网关身份均验收通过；四张 1920×1080 商店截图与介绍文案已就绪，剩余审核说明与提交上架（见 [规划](docs/规划.md) 第 11 节）。
 
 **主链路**：授权目录 → 扫描入库 → 书架（继续阅读 + 系列墙 + 系列详情）→ 阅读器（翻页、RTL、进度续读、条漫模式）。
 
@@ -78,11 +78,8 @@ rypic/
 # 编译 Linux 目标并复制图标
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
-# 同时打包出 rypic.fpk（无签名，仅本地测试）
+# 同时打包出 rypic.fpk（仅本地自测）
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Pack
-
-# 上架用：签名打包（需先 fnpack cert import 导入开发者证书）
-powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Pack -Sign
 
 # 编译 Windows 调试版到 dist\rypicd.exe
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Windows
@@ -107,13 +104,10 @@ $env:TRIM_APPDEST="$PWD\dist"
 3. 安装完成后从桌面图标或飞牛 App 打开；
 4. 安装后在应用设置页授权漫画目录。
 
-无签名包仅用于本地自测，提交商店前必须重新签名打包。
-
 ## 约定
 
 - 漫画文件只读，应用不重命名、不移动、不删除原始文件。
 - 不上传、不内置、不下载任何漫画资源；不接入在线书源。
-- 开发者私钥与证书（`developer.key` / `developer.crt`）绝不提交入库。
 - 提交信息使用中文，前缀 `feat:` / `fix:` / `docs:` / `chore:`。
 
 ## 文档

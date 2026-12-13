@@ -47,7 +47,7 @@ if (-not $Windows) {
 if ($Pack) {
     Push-Location $root
     try {
-        # 默认打未签名包仅供自测；上架前用 -Sign（需先 fnpack cert import）。
+        # 默认打未签名包仅供自测；-Sign 走签名流程，签名材料由本机自行准备，不入库。
         $packArgs = @('build', '--directory', (Join-Path $root 'deploy\fnos'))
         if (-not $Sign) { $packArgs += '--nosign' }
         & fnpack @packArgs

@@ -14,7 +14,7 @@ deploy/fnos/app/*.exe
 *.fpk
 *.tgz
 
-# 签名材料：绝不入库
+# 本地凭据材料：绝不入库
 *.key
 *.crt
 *.csr
