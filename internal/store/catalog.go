@@ -443,6 +443,35 @@ func (s *Store) DeleteBooks(ctx context.Context, ids []int64) (int, error) {
 	return deleted, nil
 }
 
+// DeleteUnsupportedBooks 下架库内格式不在 supported 之列的卷。
+//
+// 早期版本把 CBR/RAR、CB7/7z、EPUB 等尚未实现的容器也登记成了卷，
+// 文件还在磁盘上所以扫描的「缺失」判断清不掉它们，只能按格式清理。
+func (s *Store) DeleteUnsupportedBooks(ctx context.Context, libraryID int64, supported []string) (int, error) {
+	if len(supported) == 0 {
+		return 0, nil
+	}
+	args := make([]any, 0, len(supported)+1)
+	args = append(args, libraryID)
+	marks := make([]string, 0, len(supported))
+	for _, f := range supported {
+		marks = append(marks, "?")
+		args = append(args, f)
+	}
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM book
+		WHERE series_id IN (SELECT id FROM series WHERE library_id = ?)
+		  AND format NOT IN (`+strings.Join(marks, ", ")+`)`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("store: 清理不支持的格式失败: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, nil
+	}
+	return int(n), nil
+}
+
 // DeleteEmptySeries 清理没有任何卷的系列。
 // SQLite 不支持带 DELETE 的 CTE，这里用 DELETE ... RETURNING 直接统计行数。
 func (s *Store) DeleteEmptySeries(ctx context.Context, libraryID int64) (int, error) {

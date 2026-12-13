@@ -1,7 +1,7 @@
 appname               = rypic
 version               = 1.0.0
 display_name          = 容颜漫库
-desc                  = 本地漫画库：扫描你自己的漫画目录，阅读图像型 PDF 与散图文件夹。<br/>书架、阅读进度、从右到左翻页，所有数据都留在本机。
+desc                  = 本地漫画库：扫描你自己的漫画目录，阅读图像型 PDF 与散图文件夹。<br/>书架、阅读进度、从右到左翻页，所有数据都留在本机。<br/>开源仓库：https://gitee.com/bujianjiurongyan/rypic
 platform              = x86
 source                = thirdparty
 maintainer            = 不见旧容颜

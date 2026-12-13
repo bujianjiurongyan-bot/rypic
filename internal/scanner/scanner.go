@@ -31,16 +31,17 @@ var (
 )
 
 // containerFormats 是压缩包/文档容器扩展名到格式名的映射。
+//
+// 只登记真正能读的容器：CBR/RAR、CB7/7z、EPUB 没有对应实现，
+// 登记进去只会在书架上留下点开就报「暂不支持」的条目，因此不识别。
 var containerFormats = map[string]string{
-	".pdf":  "pdf",
-	".cbz":  "cbz",
-	".zip":  "zip",
-	".cbr":  "cbr",
-	".rar":  "rar",
-	".cb7":  "cb7",
-	".7z":   "7z",
-	".epub": "epub",
+	".pdf": "pdf",
+	".cbz": "cbz",
+	".zip": "zip",
 }
+
+// supportedFormats 是阅读器能正常打开的卷格式，用于清理历史误登记的卷。
+var supportedFormats = []string{"pdf", "cbz", "zip", "images"}
 
 var imageExts = map[string]bool{
 	".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
@@ -186,6 +187,14 @@ func (s *Scanner) Scan(ctx context.Context, libraryID int64, opt Options) (*Resu
 		res.Errors = append(res.Errors, perr.Error())
 	} else {
 		res.Removed = removed
+	}
+
+	// 旧版本把 CBR/RAR/7z/EPUB 等没有实现的容器也登记成了卷，点开必然失败。
+	// 这些文件还在磁盘上，prune 的「文件缺失」判断不会命中，按格式单独下架。
+	if n, derr := s.st.DeleteUnsupportedBooks(ctx, lib.ID, supportedFormats); derr != nil {
+		res.Errors = append(res.Errors, derr.Error())
+	} else {
+		res.Removed += n
 	}
 
 	// 元数据改名会把卷移到别的系列，留下空系列（书架会显示 0 卷），顺手清掉。

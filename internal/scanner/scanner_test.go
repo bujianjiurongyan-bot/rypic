@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,6 +117,8 @@ func TestScanTree(t *testing.T) {
 	writeFile(t, filepath.Join(root, ".hidden", "hidden.pdf"), 5)
 	writePDF(t, filepath.Join(root, "单本.pdf"), 1)
 	writeCBZ(t, filepath.Join(root, "系列C", "01.cbz"), 3)
+	// 未实现的容器不该被登记成卷，否则书架上会出现点开就报错的条目。
+	writeFile(t, filepath.Join(root, "系列D", "01.cbr"), 64)
 
 	s, st, libID := newScanner(t, root)
 	ctx := context.Background()
@@ -215,6 +218,11 @@ func TestScanTree(t *testing.T) {
 		for _, b := range books {
 			if filepath.Base(b.Path) == "Thumbs.db" || filepath.Base(b.Path) == ".DS_Store" {
 				t.Fatalf("垃圾文件被收录: %s", b.Path)
+			}
+			switch b.Format {
+			case "pdf", "cbz", "zip", "images":
+			default:
+				t.Fatalf("未实现的格式被登记: %s (%s)", b.Path, b.Format)
 			}
 		}
 	}
@@ -480,5 +488,36 @@ func TestComicInfoRenameDropsEmptySeries(t *testing.T) {
 	}
 	if series[0].Title != "改名后的新系列" {
 		t.Fatalf("系列名 = %q，期望 改名后的新系列", series[0].Title)
+	}
+}
+
+// TestScanDropsUnsupportedBooks 验证旧版本登记过的未实现容器会被下架：
+// 文件还在磁盘上，扫描的「缺失」判断不会命中，只能按格式清理。
+func TestScanDropsUnsupportedBooks(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "comics")
+	stale := filepath.Join(root, "系列D", "01.cbr")
+	writeFile(t, stale, 64)
+	writePDF(t, filepath.Join(root, "系列D", "02.pdf"), 1)
+
+	s, st, libID := newScanner(t, root)
+	ctx := context.Background()
+
+	sr, err := st.UpsertSeries(ctx, libID, "系列D", "系列D", "")
+	if err != nil {
+		t.Fatalf("创建系列失败: %v", err)
+	}
+	if _, err := st.UpsertBook(ctx, store.Book{SeriesID: sr.ID, Path: stale, Format: "cbr", Size: 64}); err != nil {
+		t.Fatalf("写入旧记录失败: %v", err)
+	}
+
+	res, err := s.Scan(ctx, libID, Options{})
+	if err != nil {
+		t.Fatalf("扫描失败: %v", err)
+	}
+	if res.Removed != 1 {
+		t.Fatalf("下架数 = %d，期望 1：%+v", res.Removed, res)
+	}
+	if _, err := st.GetBookByPath(ctx, stale); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("CBR 记录仍在库里: err=%v", err)
 	}
 }

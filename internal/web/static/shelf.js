@@ -93,6 +93,7 @@
       case "pdf":
         return "PDF";
       case "zip":
+      case "cbz":
         return "压缩包";
       default:
         return format ? String(format).toUpperCase() : "";
