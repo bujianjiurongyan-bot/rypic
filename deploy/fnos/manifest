@@ -1,7 +1,7 @@
 appname               = rypic
 version               = 1.0.0
 display_name          = 容颜漫库
-desc                  = 本地漫画库：扫描你自己的漫画目录，阅读图像型 PDF 与散图文件夹。<br/>安装后先到 飞牛应用中心 → 容颜漫库 → 设置 → 授权目录 授权漫画文件夹，再用管理员账号打开应用，在「设置」里点「设为库」并「扫描」。<br/>书架、阅读进度、从右到左翻页，所有数据都留在本机。<br/>开源仓库：https://gitee.com/bujianjiurongyan/rypic
+desc                  = 本地漫画库：扫描你自己的漫画目录，阅读图像型 PDF 与散图文件夹。<br/>安装后先到 飞牛应用中心 → 容颜漫库 → 设置 → 授权目录 授权漫画文件夹，再用管理员账号打开应用，在「设置」里点「设为库」并「扫描」。<br/>书架、阅读进度、从右到左翻页，所有数据都留在本机。<br/>开源仓库：Gitee https://gitee.com/bujianjiurongyan/rypic · GitHub https://github.com/bujianjiurongyan-bot/rypic
 platform              = x86
 source                = thirdparty
 maintainer            = 不见旧容颜
